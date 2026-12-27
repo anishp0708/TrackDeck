@@ -1,0 +1,109 @@
+import SwiftUI
+
+/// The panel shown when clicking the menu bar icon.
+struct MenuBarView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LabeledContent("Output", value: model.volume.deviceName)
+
+            if model.volume.isSupported {
+                LabeledContent("Volume", value: volumeText)
+            } else {
+                Text("This device doesn't support volume control")
+                    .foregroundStyle(.secondary)
+            }
+
+            if let problem = trackpadProblem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if GestureConstants.freezePointerDuringGesture {
+                if model.pointerFreezeAvailable {
+                    LabeledContent("Accessibility", value: "Granted")
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        LabeledContent("Accessibility", value: "Not granted")
+                        Text("Needed to keep the pointer still while you change the volume.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Open Accessibility Settings…") {
+                            model.openAccessibilitySettings()
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Toggle("Enabled", isOn: $model.isEnabled)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Sensitivity: \(sensitivityPerSwipe) per swipe")
+                Slider(value: $model.sensitivity, in: GestureConstants.sensitivityRange, step: 0.05)
+            }
+
+            Toggle("Show touch data", isOn: $model.showTouchData)
+
+            if model.showTouchData {
+                touchData
+            }
+
+            Divider()
+
+            Button("Quit TrackpadVolume") {
+                model.shutdown()
+                NSApplication.shared.terminate(nil)
+            }
+            .keyboardShortcut("q")
+        }
+        .toggleStyle(.switch)
+        .padding(12)
+        .frame(width: 280)
+    }
+
+    private var volumeText: String {
+        guard let value = model.volume.volume else { return "—" }
+        return value.formatted(.percent.precision(.fractionLength(0)))
+    }
+
+    /// Volume change for one slide across the whole zone, e.g. "25%".
+    private var sensitivityPerSwipe: String {
+        let zoneWidth = GestureConstants.zoneMaxX - GestureConstants.zoneMinX
+        return (model.sensitivity * zoneWidth).formatted(.percent.precision(.fractionLength(0)))
+    }
+
+    private var touchData: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let touch = model.liveTouch {
+                Text("x: \(touch.x, format: .number.precision(.fractionLength(3)))   y: \(touch.y, format: .number.precision(.fractionLength(3)))")
+                Text("Fingers: \(model.liveFingerCount)")
+            } else {
+                Text("No finger on trackpad")
+            }
+            Text("Command: \(model.liveCommandHeld ? "held" : "not held")")
+            Text("Pointer: \(model.livePointerFrozen ? "frozen" : "free")")
+        }
+        .font(.system(.caption, design: .monospaced))
+        .foregroundStyle(.secondary)
+    }
+
+    /// A message about trackpad reading problems, or nil if everything is fine.
+    private var trackpadProblem: String? {
+        if model.trackpad.layoutLooksWrong {
+            return "Trackpad data looks wrong on this macOS version. Gesture disabled."
+        }
+        switch model.trackpad.status {
+        case .running, .stopped:
+            return nil
+        case .noTrackpad:
+            return "No trackpad found."
+        case .unavailable(let message):
+            return "Trackpad reading unavailable: \(message)"
+        }
+    }
+}

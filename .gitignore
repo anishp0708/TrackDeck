@@ -1,0 +1,19 @@
+# macOS
+.DS_Store
+
+# Xcode per-user data (window layout, breakpoints, personal schemes)
+xcuserdata/
+*.xcuserstate
+
+# Build output
+build/
+DerivedData/
+*.xcresult
+*.dSYM
+*.dSYM.zip
+*.ipa
+*.xcarchive
+
+# Swift Package Manager build folders
+.build/
+.swiftpm/

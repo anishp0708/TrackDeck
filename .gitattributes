@@ -1,0 +1,4 @@
+# Keep the developer Team ID out of the published project file.
+# The filter is defined only in this clone's .git/config (never pushed);
+# without it, Git ignores this line and the file is used as-is.
+TrackpadVolume.xcodeproj/project.xcproj filter=teamid

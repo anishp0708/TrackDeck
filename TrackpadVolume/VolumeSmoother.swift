@@ -1,0 +1,163 @@
+import Foundation
+import Synchronization
+
+/// What the user is hearing right now.
+nonisolated struct HeardVolume: Sendable, Equatable {
+    var volume: Double
+    var muted: Bool
+}
+
+/// Glides the real system volume toward a target on a background queue.
+///
+/// - The gesture sets a target (a whole percent) as often as it likes; only the newest
+///   value is kept, so updates never pile up.
+/// - About 60 times a second, a background timer moves the real volume a fraction of the
+///   way toward the target (light exponential smoothing that catches up in ~0.1 s).
+/// - `finish(at:)` lands exactly on the final target and then stops the timer.
+/// - All Core Audio calls happen on the private queue, never on the main thread or the
+///   touch callback thread.
+///
+/// Thread safety: `request` and `pendingHeard` are protected by mutexes; every other stored
+/// property is only touched on `queue`.
+nonisolated final class VolumeSmoother: @unchecked Sendable {
+    private struct Request {
+        var device: VolumeDevice?
+        var startVolume: Double = 0
+        var target: Double = 0
+        var finishing = false
+        /// Increases with every new gesture, so the queue knows when to reinitialise.
+        var generation = 0
+    }
+
+    private let queue = DispatchQueue(label: "TrackpadVolume.smoother", qos: .userInteractive)
+    private let request = Mutex(Request())
+    private let pendingHeard = Mutex<(HeardVolume, VolumeDevice)?>(nil)
+    /// Delivered on the main queue with the newest volume actually applied (coalesced).
+    private let onHeard: @Sendable (HeardVolume, VolumeDevice) -> Void
+
+    // Queue-confined state.
+    private var timer: DispatchSourceTimer?
+    private var activeGeneration = -1
+    private var current: Double = 0
+    private var muted = false
+    private var unmuteChecked = false
+
+    init(onHeard: @escaping @Sendable (HeardVolume, VolumeDevice) -> Void) {
+        self.onHeard = onHeard
+    }
+
+    // MARK: - Called from the main actor
+
+    /// Starts gliding for a new gesture, beginning from the volume read at gesture start.
+    func begin(device: VolumeDevice, startVolume: Double) {
+        request.withLock { request in
+            request = Request(device: device, startVolume: startVolume, target: startVolume,
+                              finishing: false, generation: request.generation + 1)
+        }
+        queue.async { self.startTimerIfNeeded() }
+    }
+
+    /// Sets the newest target. Cheap: no queue hop, older targets are simply replaced.
+    func setTarget(_ value: Double) {
+        request.withLock { $0.target = min(max(value, 0), 1) }
+    }
+
+    /// Lands exactly on `value` on the next update, then stops.
+    func finish(at value: Double) {
+        let hasDevice = request.withLock { request -> Bool in
+            request.target = min(max(value, 0), 1)
+            request.finishing = true
+            return request.device != nil
+        }
+        if hasDevice {
+            queue.async { self.startTimerIfNeeded() }
+        }
+    }
+
+    // MARK: - Background queue
+
+    private func startTimerIfNeeded() {
+        guard timer == nil else { return }
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        let interval = 1.0 / GestureConstants.volumeUpdateRate
+        // Missed ticks are coalesced by Dispatch, so slow Core Audio calls can't queue up work.
+        source.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(2))
+        source.setEventHandler { [weak self] in self?.tick() }
+        source.resume()
+        timer = source
+    }
+
+    private func stopTimer() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    private func tick() {
+        let snapshot = request.withLock { $0 }
+        guard let device = snapshot.device else {
+            stopTimer()
+            return
+        }
+
+        if snapshot.generation != activeGeneration {
+            // A new gesture: start from the volume read when it began.
+            activeGeneration = snapshot.generation
+            current = snapshot.startVolume
+            muted = CoreAudioVolume.isMuted(device)
+            unmuteChecked = false
+        }
+
+        let next: Double
+        if snapshot.finishing {
+            next = snapshot.target
+        } else {
+            let dt = 1.0 / GestureConstants.volumeUpdateRate
+            let fraction = 1 - exp(-dt / GestureConstants.volumeSmoothingTime)
+            let glided = current + (snapshot.target - current) * fraction
+            // Snap when imperceptibly close, so the glide always ends on the exact target.
+            next = abs(snapshot.target - glided) < 0.0005 ? snapshot.target : glided
+        }
+
+        if next != current {
+            // Raising the volume while muted unmutes (checked once per gesture).
+            if next > current, muted, !unmuteChecked {
+                CoreAudioVolume.unmute(device)
+                muted = CoreAudioVolume.isMuted(device)
+                unmuteChecked = true
+            }
+            CoreAudioVolume.writeVolume(next, to: device)
+            current = next
+            // Report what the device actually holds, so the UI matches what is heard.
+            let actual = CoreAudioVolume.readVolume(device) ?? next
+            publish(HeardVolume(volume: actual, muted: muted), device: device)
+        }
+
+        if snapshot.finishing && current == snapshot.target {
+            let finished = request.withLock { request -> Bool in
+                // Only stop if no new gesture started meanwhile.
+                guard request.generation == snapshot.generation, request.finishing else { return false }
+                request.device = nil
+                request.finishing = false
+                return true
+            }
+            if finished { stopTimer() }
+        }
+    }
+
+    /// Hands the newest heard value to the main queue, at most one pending hop at a time.
+    private func publish(_ heard: HeardVolume, device: VolumeDevice) {
+        let needsHop = pendingHeard.withLock { pending -> Bool in
+            let wasEmpty = pending == nil
+            pending = (heard, device)
+            return wasEmpty
+        }
+        guard needsHop else { return }
+        DispatchQueue.main.async {
+            let latest = self.pendingHeard.withLock { pending -> (HeardVolume, VolumeDevice)? in
+                defer { pending = nil }
+                return pending
+            }
+            if let latest { self.onHeard(latest.0, latest.1) }
+        }
+    }
+}
