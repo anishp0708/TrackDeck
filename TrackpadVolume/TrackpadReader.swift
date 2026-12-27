@@ -27,15 +27,25 @@ nonisolated struct TouchFrame: Sendable, Equatable {
 nonisolated final class TouchFrameRouter: Sendable {
     static let shared = TouchFrameRouter()
 
-    private let handler = Mutex<(@Sendable (TouchFrame) -> Void)?>(nil)
+    /// The closure is boxed in a struct on purpose. Storing a bare closure in the generic
+    /// `Mutex` and reading it back through `withLock`'s inout parameter makes Swift wrap it in
+    /// a new conversion thunk on every read, and write that wrapped version back. After
+    /// thousands of touch frames the chain of thunks overflowed the stack and crashed the app.
+    /// A struct is stored as-is, so no wrapping happens.
+    private struct Handler: Sendable {
+        let call: @Sendable (TouchFrame) -> Void
+    }
+
+    private let handler = Mutex<Handler?>(nil)
 
     func setHandler(_ newHandler: (@Sendable (TouchFrame) -> Void)?) {
-        handler.withLock { $0 = newHandler }
+        let boxed = newHandler.map(Handler.init(call:))
+        handler.withLock { $0 = boxed }
     }
 
     func deliver(_ frame: TouchFrame) {
         let current = handler.withLock { $0 }
-        current?(frame)
+        current?.call(frame)
     }
 }
 
