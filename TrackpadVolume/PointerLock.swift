@@ -12,9 +12,12 @@ import Synchronization
 /// How it works instead:
 /// 1. An active CGEventTap (needs Accessibility permission) swallows mouse-moved events while
 ///    frozen, so the pointer doesn't move and apps don't see hover movement.
-/// 2. If macOS has already moved the pointer before the tap sees the event, the tap puts it
-///    straight back with CGWarpMouseCursorPosition (with the post-warp suppression delay at 0,
-///    so the pointer doesn't lag afterwards).
+/// 2. macOS has already moved the pointer before the tap sees the event, so the tap puts it
+///    straight back with CGWarpMouseCursorPosition on every movement, and on every touch
+///    frame (and screen refresh while scrolling), without asking first (see `warp(to:)`).
+///    The post-warp suppression delay is 0, so the pointer doesn't lag afterwards. Because
+///    it still twitches a few points before each put-back, Command + Shift touches hide it
+///    and show a still picture instead (PointerStandIn).
 /// 3. While a finger is in the play/pause corner (the "click guard"), the tap also swallows the left
 ///    mouse down that tap to click would send, plus its matching up, and holds the pointer
 ///    still without hiding it.
@@ -106,6 +109,9 @@ nonisolated final class PointerLock: @unchecked Sendable {
         guard Self.hasPermission else { return false }
 
         let mask = CGEventMask(1 << CGEventType.mouseMoved.rawValue)
+            | CGEventMask(1 << CGEventType.leftMouseDragged.rawValue)
+            | CGEventMask(1 << CGEventType.rightMouseDragged.rawValue)
+            | CGEventMask(1 << CGEventType.otherMouseDragged.rawValue)
             | CGEventMask(1 << CGEventType.leftMouseDown.rawValue)
             | CGEventMask(1 << CGEventType.leftMouseUp.rawValue)
         guard let port = CGEvent.tapCreate(
@@ -166,10 +172,18 @@ nonisolated final class PointerLock: @unchecked Sendable {
         if let port = tap.withLock({ $0 }) {
             CGEvent.tapEnable(tap: port, enable: true)
         }
+        // Line macOS's own position up with the on-screen one from the start.
+        Self.warp(to: point)
     }
 
     /// True while the pointer is being held still.
     var isFrozen: Bool { state.withLock { $0.frozen } }
+
+    /// True while we have hidden the pointer.
+    var isCursorHidden: Bool { state.withLock { $0.cursorHidden } }
+
+    /// Called (on any thread) whenever a freeze ends, so a stand-in picture can go too.
+    var onReleased: (@Sendable () -> Void)?
 
     /// Where the pointer is being held (global display coordinates), or nil when it's free.
     var lockedPoint: CGPoint? { state.withLock { $0.frozen ? $0.point : nil } }
@@ -182,14 +196,39 @@ nonisolated final class PointerLock: @unchecked Sendable {
         }
     }
 
-    /// While frozen, puts the pointer back if it has moved. Called on every touch frame.
+    /// While frozen, puts the pointer back on the locked point. Called on every touch frame.
     func holdPosition() {
         let current = state.withLock { $0 }
         if current.frozen {
-            Self.warpBackIfMoved(to: current.point)
+            Self.warp(to: current.point)
         } else if let guardState = current.clickGuard {
             Self.warpBackIfMoved(to: guardState.point)
         }
+    }
+
+    /// While frozen, puts the pointer back on the locked point. Safe from any thread; the
+    /// scroll calls it on every screen refresh while the finger is down.
+    func holdLockedPoint() {
+        let current = state.withLock { $0 }
+        guard current.frozen else { return }
+        Self.warp(to: current.point)
+    }
+
+    /// Puts the pointer on `point`, always, without first asking where it is.
+    ///
+    /// Why: while the tap swallows movement, macOS's own pointer position (where the real
+    /// pointer is drawn, and where the next movement starts from) still follows the finger.
+    /// But reading the location returns the spot the last *event* was at, which stays on the
+    /// locked point (swallowed movement never gets there, and our scroll events are aimed at
+    /// it). So a "has it moved?" check never fired, and the pointer wandered off. And a warp
+    /// to the spot macOS already reports is skipped, so it first goes one point aside: then
+    /// the warp back is a real change and puts macOS's own position back on the point too.
+    nonisolated static func warp(to point: CGPoint) {
+        CGWarpMouseCursorPosition(CGPoint(x: point.x + 1, y: point.y))
+        CGWarpMouseCursorPosition(point)
+        // Re-associating right after a warp cancels macOS's short post-warp input pause,
+        // so the pointer never lags once the gesture ends. (Always "connected": safe.)
+        CGAssociateMouseAndMouseCursorPosition(1)
     }
 
     /// Warps the pointer to `point` if it is more than half a point away from it.
@@ -211,8 +250,9 @@ nonisolated final class PointerLock: @unchecked Sendable {
             $0.frozen = false
             $0.releaseOnClick = false
             if wasFrozen {
-                // Make sure it reappears exactly where it disappeared.
-                Self.warpBackIfMoved(to: $0.point)
+                // Make sure it's exactly where it was locked, on screen and in macOS's own
+                // position, so the next movement starts from there.
+                Self.warp(to: $0.point)
             }
             if $0.cursorHidden {
                 CGDisplayShowCursor(CGMainDisplayID())
@@ -220,6 +260,7 @@ nonisolated final class PointerLock: @unchecked Sendable {
             }
         }
         updateTapEnabled()
+        onReleased?()
     }
 
     /// Enables the tap exactly while something needs it.
@@ -303,9 +344,11 @@ nonisolated final class PointerLock: @unchecked Sendable {
         case .leftMouseDown, .leftMouseUp:
             return handleClick(type: type, event: event)
 
-        case .mouseMoved:
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             let current = state.withLock { $0 }
-            guard current.frozen else { return holdForClickGuard(event: event) }
+            guard current.frozen else {
+                return type == .mouseMoved ? holdForClickGuard(event: event) : Unmanaged.passUnretained(event)
+            }
 
             // Independent safety net, in case the main thread is busy: release if touch data
             // stopped or a required key (Command, plus Shift for space swipes and scrolls) is
@@ -319,9 +362,9 @@ nonisolated final class PointerLock: @unchecked Sendable {
                 return Unmanaged.passUnretained(event)
             }
 
-            // If the pointer already moved before we saw the event, put it straight back.
-            Self.warpBackIfMoved(to: current.point)
-            return nil   // swallow the movement
+            // Put it straight back, every time (see `warp(to:)`), and swallow the movement.
+            Self.warp(to: current.point)
+            return nil
 
         default:
             return Unmanaged.passUnretained(event)
@@ -401,23 +444,27 @@ nonisolated final class ModifierKeys: @unchecked Sendable {
     /// The modifier flags held right now.
     ///
     /// While Secure Input is on (a password field has focus), macOS hides keyboard events
-    /// from event taps, so the system's own state is used instead, and the tracked state is
-    /// picked up again from it once Secure Input ends.
+    /// from event taps, so the system's own state is used instead, but only if TrackDeck
+    /// hasn't posted a scroll event since the last real key change (a posted scroll event
+    /// wipes that state). So the system state can never end or unlock a running scroll.
     var current: CGEventFlags {
         let secure = IsSecureEventInputEnabled()
         return tracked.withLock { tracked -> CGEventFlags in
-            if secure || wasSecure.withLock({ $0 }) {
-                let flags = CGEventSource.flagsState(.combinedSessionState)
-                if tracked != nil { tracked = flags }
-                wasSecure.withLock { $0 = secure }
-                return flags
-            }
-            return tracked ?? CGEventSource.flagsState(.combinedSessionState)
+            let systemTrusted = !postedSinceKeyChange.withLock { $0 }
+            if let flags = tracked, !(secure && systemTrusted) { return flags }
+            let system = CGEventSource.flagsState(.combinedSessionState)
+            if tracked != nil { tracked = system }
+            return system
         }
     }
 
-    /// True while Secure Input was on at the last read.
-    private let wasSecure = Mutex(false)
+    /// True once TrackDeck has posted a scroll event since the last real key change.
+    private let postedSinceKeyChange = Mutex(false)
+
+    /// Called for every scroll event TrackDeck posts.
+    func notePostedEvent() {
+        postedSinceKeyChange.withLock { $0 = true }
+    }
 
     /// Starts following the keyboard, if permitted. Safe to call more than once.
     @discardableResult
@@ -458,11 +505,16 @@ nonisolated final class ModifierKeys: @unchecked Sendable {
         case .flagsChanged:
             let flags = event.flags
             tracked.withLock { $0 = flags }
+            postedSinceKeyChange.withLock { $0 = false }
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             // macOS turned the tap off: turn it back on, and don't trust what we have,
             // since a key change may have been missed while it was off.
             if let port = tap.withLock({ $0 }) { CGEvent.tapEnable(tap: port, enable: true) }
-            tracked.withLock { $0 = CGEventSource.flagsState(.combinedSessionState) }
+            // Only if no scroll event has been posted since the last key change (it would
+            // make Command and Shift look released).
+            if !postedSinceKeyChange.withLock({ $0 }) {
+                tracked.withLock { $0 = CGEventSource.flagsState(.combinedSessionState) }
+            }
         default:
             break
         }

@@ -35,16 +35,17 @@ Shift lets you swipe sideways anywhere to switch desktop spaces, or up and down 
   trackpad (edges and corners too), and swipe sideways: left moves to the space on the left,
   right moves to the space on the right. One swipe moves one space; lift and swipe again for
   another. It only changes which desktop you're looking at and never moves a window.
-  Command + Shift + click still clicks normally.
-  Quick swipes all count: swipe twice in a row and it moves two spaces by itself, one after
-  the other, even if the first slide is still running. You don't need to let go of Command
-  and Shift in between. A swipe the other way cancels one that's still waiting.
+  Command + Shift + click still clicks normally. One touch moves one space at most, however
+  far you swipe. While a switch is still sliding, another swipe is ignored completely (it's
+  never saved for later); as soon as the slide has finished, the next swipe works. You
+  don't need to let go of Command and Shift in between.
 - **Scroll:** hold **Command** and **Shift**, put one finger anywhere on the trackpad, and
   slide up or down. Whatever is under the pointer scrolls, smoothly and following your
   finger, in the direction set by **Natural scrolling** in System Settings › Trackpad. The
-  pointer is locked (and stays visible) from the moment your finger lands until you lift
-  it, and every scroll event, glide included, goes to that spot, so the scroll stays in the
-  window it started in. Moving slowly, the page moves exactly as far as your finger (worked
+  pointer is locked from the moment your finger lands until you lift it, and every scroll
+  event, glide included, goes to that spot, so the scroll stays in the window it started
+  in. (While a Command + Shift finger is down, the real pointer is hidden and an identical,
+  still picture of it is shown in its place; see Notes.) Moving slowly, the page moves exactly as far as your finger (worked
   out from the trackpad's and the screen's real sizes); moving fast, it goes further, like a
   real trackpad. Lift while still moving and it glides and slows down like a normal
   two-finger scroll, even if you let go of Command and Shift; stop before lifting and it
@@ -104,11 +105,11 @@ trackpad works normally.
   System Settings › Keyboard › Keyboard Shortcuts › Mission Control, whatever keys they're set
   to. If one is turned off, the menu says so (the app never turns it on for you). At the
   first or last space nothing happens. The Sensitivity setting doesn't affect this swipe.
-- macOS ignores a space shortcut sent while a slide is still animating, so queued swipes are
-  sent one at a time: each as soon as macOS reports the previous change. Up to 5 can wait. If
-  a change isn't reported within 1.5 s, the waiting swipes are dropped so nothing gets
-  stuck. They're also dropped on sleep, quit, turning the app off, or if you change space
-  another way.
+- macOS ignores a space shortcut sent while a slide is still animating, so only one switch
+  runs at a time and swipes made during it are ignored. The next swipe works as soon as
+  macOS reports the change, straight away if the switch couldn't start (first or last
+  space, shortcut off), and after 1.5 s at most if the change is never reported, so it can
+  never get stuck. Sleep, quit and turning the app off reset it.
 - Scrolling sends pixel-based, continuous scroll events with the same began / changed /
   ended and glide phases as a real trackpad, so apps treat it like one. They come from the
   app's own event source with every modifier key cleared, so holding Command and Shift
@@ -191,6 +192,14 @@ the permission is granted. Volume and brightness control themselves work without
   turned off, and a small wrapper stops it even if the app crashes. If it fails, it isn't
   restarted; the menu shows "Media control unavailable" and the other gestures keep working.
   A macOS update could break it.
+- Keeping the pointer still: the trackpad moves the real pointer before any app can stop
+  it, and macOS keeps its own pointer position moving even when the movement events are
+  swallowed. So while a gesture holds the pointer, the app puts it back on the locked spot
+  on every movement, touch frame and (while scrolling) screen refresh. That alone still
+  lets it twitch by a few points, so during a Command + Shift touch the real pointer is
+  hidden and a still picture of it (the same shape, at your Pointer size setting) is shown
+  in its place; clicks and scrolls pass straight through the picture. When you lift, the
+  real pointer comes back on exactly that spot.
 - Some outputs (for example many HDMI displays) have no software volume control; the app
   shows this instead of changing anything. Likewise, brightness only works on the built-in
   display; with the lid closed the widget shows "No brightness control".

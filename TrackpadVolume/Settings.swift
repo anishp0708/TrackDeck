@@ -142,20 +142,15 @@ nonisolated enum GestureConstants {
     /// On quit, the media stream gets this long to stop by itself before it's killed.
     static let mediaStopTimeout: Double = 0.3
 
-    // MARK: Space switch queue
+    // MARK: Space switching
 
-    /// Most switches that can wait behind the one in progress.
-    static let spaceQueueMaxWaiting: Int = 5
-    /// A switch counts as failed (or at the last space) if macOS reports no space change
-    /// within this many seconds; the queue is then cleared so it can never get stuck.
+    /// One switch at a time: a swipe made while a switch is running is ignored. A switch
+    /// counts as failed (or at the last space) if macOS reports no space change within this
+    /// many seconds, so the next swipe can never be blocked for longer.
     /// Measured on this Mac: the change is reported at the end of the slide animation,
     /// 0.82-0.95 s after the shortcut on the external display and 0.98-1.04 s on the
     /// built-in one, so 1 s was too short; 1.5 s leaves a safe margin.
     static let spaceSwitchTimeout: Double = 1.5
-    /// Wait this long after a change is reported before sending the next shortcut. Measured
-    /// on this Mac: a shortcut sent mid-slide is ignored, but one sent the moment the change
-    /// is reported is obeyed, so no extra wait is needed.
-    static let spaceSwitchSettleDelay: Double = 0
 
     // MARK: Play/pause tap
 

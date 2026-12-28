@@ -28,6 +28,8 @@ final class AppModel {
 
     @ObservationIgnored private var engine = GestureEngine()
     @ObservationIgnored private let pointer = PointerLock()
+    /// A still picture of the pointer while a Command + Shift touch hides the real one.
+    @ObservationIgnored private let pointerStandIn = PointerStandIn()
     @ObservationIgnored private var volumeSmoother: VolumeSmoother?
     /// A separate instance, so a volume glide that's still landing is never cut off by a
     /// brightness gesture (or vice versa).
@@ -35,10 +37,8 @@ final class AppModel {
     /// The display being changed by the current brightness gesture.
     @ObservationIgnored private var brightnessDisplay: CGDirectDisplayID?
     @ObservationIgnored private var menuOpenObserver: NSObjectProtocol?
-    /// Swipes waiting to switch spaces, one switch at a time.
-    @ObservationIgnored private var spaceQueue = SpaceSwitchQueue()
-    /// Runs only while the queue is busy, for its 1-second timeout.
-    @ObservationIgnored private var spaceQueueTimer: Timer?
+    /// One space switch at a time; swipes during a switch are ignored.
+    @ObservationIgnored private var spaceGate = SpaceSwitchGate()
     @ObservationIgnored private var spaceObservers: [NSObjectProtocol] = []
     /// Sends the Command + Shift scroll from its own thread, in time with the screen.
     @ObservationIgnored private let scroller = ScrollDriver()
@@ -71,6 +71,13 @@ final class AppModel {
         trackpad.onFrame = { [weak self] frame in self?.handle(frame) }
         // Scrolling gets every touch frame straight from the trackpad's thread.
         trackpad.onFrameDirect = { [scroller] frame in scroller.noteFrame(frame) }
+        scroller.holdPointer = { [pointer] in pointer.holdLockedPoint() }
+        // However the lock ends (even on the tap's own thread), the stand-in picture goes too.
+        pointer.onReleased = { [weak self] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.hideStandInIfUnlocked() }
+            }
+        }
         trackpad.onReset = { [weak self] in self?.endGestureNow() }
         trackpad.start()
         // A track change mid-scrub cancels the jump.
@@ -173,7 +180,7 @@ final class AppModel {
 
     /// Called on quit: end everything and give the pointer back.
     func shutdown() {
-        clearSpaceQueue()
+        spaceGate.reset()
         endGestureNow()
         // Leave no perl process behind.
         media.stopForQuit()
@@ -188,7 +195,7 @@ final class AppModel {
             if newValue {
                 media.start()
             } else {
-                clearSpaceQueue()
+                spaceGate.reset()
                 endGestureNow()
                 media.stop()
             }
@@ -353,14 +360,22 @@ final class AppModel {
             // Never touches the volume; the pill shows the result when it's known.
             if toggle { media.togglePlayPause() }
         case .spaceSwipeBegan:
-            // Hold the pointer (visible) while Command + Shift stay held; a physical click
-            // gives it straight back and goes through as a normal click.
-            pointer.freeze(hideCursor: false, requiredFlags: [.maskCommand, .maskShift],
+            // Hold the pointer while Command + Shift stay held; a physical click gives it
+            // straight back and goes through as a normal click. The real pointer twitches a
+            // few points before each put-back, so it's hidden and a still picture of it is
+            // shown on the locked point instead (see PointerStandIn).
+            let look = PointerStandIn.currentPointer()
+            pointer.freeze(hideCursor: true, requiredFlags: [.maskCommand, .maskShift],
                            releaseOnClick: true)
+            if let point = pointer.lockedPoint, pointer.isCursorHidden {
+                pointerStandIn.show(look, at: point)
+            }
             startWatchdog()
         case .switchSpace(let direction):
-            // Only queues the switch; detecting the next swipe never waits for it.
-            perform(spaceQueue.add(direction, now: Self.now))
+            // Switches at once, unless a switch is still running: then it's ignored.
+            if spaceGate.request(direction, now: Self.now) {
+                switchSpace(direction)
+            }
         case .spaceSwipeEnded:
             pointer.release()
         case .scrollBegan(let start):
@@ -405,6 +420,12 @@ final class AppModel {
         if !engine.shouldFreezePointer {
             pointer.release()
         }
+        hideStandInIfUnlocked()
+    }
+
+    /// Takes the stand-in pointer picture away once the real pointer is back.
+    private func hideStandInIfUnlocked() {
+        if !pointer.isFrozen { pointerStandIn.hide() }
     }
 
     /// Scroll pixels for one trackpad width of finger travel that move the page exactly as
@@ -427,22 +448,21 @@ final class AppModel {
         return padWidth * pointsPerMillimetre
     }
 
-    // MARK: - Space switch queue
+    // MARK: - Space switching
 
-    /// Watches for space changes (which advance the queue) and for sleep (which clears it).
+    /// Watches for space changes (which let the next swipe through) and for sleep.
     private func observeSpaceChanges() {
         let center = NSWorkspace.shared.notificationCenter
         let changed = center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
                                          object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.perform(self.spaceQueue.activeSpaceDidChange(now: Self.now))
+                self?.spaceGate.activeSpaceDidChange()
             }
         }
         let sleep = center.addObserver(forName: NSWorkspace.willSleepNotification,
                                        object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.clearSpaceQueue()
+                self?.spaceGate.reset()
                 // Ends any gesture (scroll and glide included) and frees the pointer.
                 self?.endGestureNow()
                 self?.media.stop()
@@ -459,45 +479,20 @@ final class AppModel {
         spaceObservers = [changed, sleep, wake]
     }
 
-    /// Carries out what the queue asks for, and keeps its timer running only while needed.
-    private func perform(_ command: SpaceSwitchQueue.Command) {
-        if case .switchNow(let direction) = command {
-            switch SpaceSwitcher.switchSpace(direction) {
-            case .sent:
-                break
-            case .atEdge:
-                spaceQueue.switchCouldNotStart()
-            case .shortcutOff:
-                spaceQueue.switchCouldNotStart()
-                refreshSpaceShortcuts()
-            case .failed:
-                print("TrackDeck: couldn't switch space")
-                spaceQueue.switchCouldNotStart()
-            }
+    /// Sends the shortcut for one space switch. If it isn't sent, the next swipe works at once.
+    private func switchSpace(_ direction: GestureEngine.SpaceDirection) {
+        switch SpaceSwitcher.switchSpace(direction) {
+        case .sent:
+            break
+        case .atEdge:
+            spaceGate.switchCouldNotStart()
+        case .shortcutOff:
+            spaceGate.switchCouldNotStart()
+            refreshSpaceShortcuts()
+        case .failed:
+            print("TrackDeck: couldn't switch space")
+            spaceGate.switchCouldNotStart()
         }
-        updateSpaceQueueTimer()
-    }
-
-    private func updateSpaceQueueTimer() {
-        if spaceQueue.isIdle {
-            spaceQueueTimer?.invalidate()
-            spaceQueueTimer = nil
-        } else if spaceQueueTimer == nil {
-            let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.perform(self.spaceQueue.tick(now: Self.now))
-                }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            spaceQueueTimer = timer
-        }
-    }
-
-    /// Drops any waiting space switches (sleep, quit, app turned off).
-    private func clearSpaceQueue() {
-        spaceQueue.clear()
-        updateSpaceQueueTimer()
     }
 
     private func smoother(for kind: GestureEngine.Kind) -> VolumeSmoother? {

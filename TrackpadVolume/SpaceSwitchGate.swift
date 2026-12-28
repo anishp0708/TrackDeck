@@ -1,96 +1,51 @@
 import Foundation
 
-/// Lines up space switches so quick swipes all count, one switch at a time.
+/// Lets one space switch run at a time, and drops any swipe made while one is running.
 ///
-/// Pure logic with no system calls, so it can be tested with a fake switcher and clock.
-/// The caller:
-/// - calls `add(_:now:)` for every completed swipe,
-/// - calls `activeSpaceDidChange(now:)` when macOS reports a new space,
-/// - calls `tick(now:)` regularly while `isIdle` is false (timeouts, delayed starts),
-/// - performs every `.switchNow` it gets back, and calls `switchCouldNotStart()` if the
-///   switch wasn't sent (first or last space, shortcut off, error),
-/// - calls `clear()` on sleep, quit or when the app is turned off.
+/// Pure logic with no system calls, so it can be tested with a fake clock. The caller:
+/// - calls `request(_:now:)` for every completed swipe and switches only if it returns true,
+/// - calls `switchCouldNotStart()` if that switch wasn't sent (first or last space, shortcut
+///   off, error), so the next swipe works at once,
+/// - calls `activeSpaceDidChange()` when macOS reports a new space,
+/// - calls `reset()` on sleep, quit or when the app is turned off.
 ///
-/// Why one at a time: macOS ignores a space shortcut sent while the previous slide is still
-/// animating, so the next one is sent only after the change has been reported.
-nonisolated struct SpaceSwitchQueue {
+/// Why: macOS ignores a space shortcut sent while the previous slide is still animating.
+/// Nothing is ever saved for later: a swipe during a switch simply does nothing.
+nonisolated struct SpaceSwitchGate {
     typealias Direction = GestureEngine.SpaceDirection
 
-    enum Command: Equatable {
-        case none
-        /// Send the shortcut for this direction now.
-        case switchNow(Direction)
-    }
-
-    /// The switch that has been sent and not yet reported.
+    /// The switch that has been sent and not yet reported, and when it was sent.
     private(set) var inProgress: (direction: Direction, startedAt: Double)?
-    /// Switches waiting their turn, oldest first. Always all the same direction, because an
-    /// opposite swipe cancels a waiting one instead of being added.
-    private(set) var waiting: [Direction] = []
-    /// The next switch may not start before this time (settle delay after a change).
-    private var readyAt: Double = -.infinity
 
-    var maxWaiting = GestureConstants.spaceQueueMaxWaiting
     var timeout = GestureConstants.spaceSwitchTimeout
-    var settleDelay = GestureConstants.spaceSwitchSettleDelay
 
-    /// True when nothing is in progress or waiting.
-    var isIdle: Bool { inProgress == nil && waiting.isEmpty }
-
-    /// A swipe was completed.
-    mutating func add(_ direction: Direction, now: Double) -> Command {
-        // Opposite swipes cancel out: the newest waiting switch the other way is removed.
-        // (The switch already in progress finishes normally.)
-        if let last = waiting.last, last != direction {
-            waiting.removeLast()
-            return .none
-        }
-        if waiting.count < maxWaiting {
-            waiting.append(direction)
-        }
-        return startNextIfReady(now: now)
+    /// True while a switch is running (sent, not yet reported, and not timed out).
+    func isBusy(now: Double) -> Bool {
+        guard let current = inProgress else { return false }
+        return now - current.startedAt <= timeout
     }
 
-    /// macOS reported that the active space changed.
-    mutating func activeSpaceDidChange(now: Double) -> Command {
-        guard inProgress != nil else {
-            // The space was changed another way (keyboard, Mission Control, ...): forget the
-            // waiting switches rather than move on from an unexpected place.
-            waiting.removeAll()
-            return .none
-        }
+    /// A swipe was completed. Returns true if it should switch now (and marks the switch as
+    /// running); false if another switch is still running, in which case it's ignored.
+    mutating func request(_ direction: Direction, now: Double) -> Bool {
+        // A switch that was never reported within the timeout no longer blocks anything.
+        guard !isBusy(now: now) else { return false }
+        inProgress = (direction, now)
+        return true
+    }
+
+    /// macOS reported that the active space changed: the next swipe works right away.
+    mutating func activeSpaceDidChange() {
         inProgress = nil
-        readyAt = now + settleDelay
-        return startNextIfReady(now: now)
     }
 
-    /// Times out a switch that was never reported, and starts a waiting one once allowed.
-    mutating func tick(now: Double) -> Command {
-        if let current = inProgress, now - current.startedAt > timeout {
-            // Failed, or already at the first/last space: clear everything and carry on.
-            clear()
-            return .none
-        }
-        return startNextIfReady(now: now)
-    }
-
-    /// The switch just handed out wasn't sent (first or last space, shortcut off, error).
-    /// Nothing more can usefully happen in that direction, so clear the queue.
+    /// The switch just allowed wasn't sent: the next swipe works right away.
     mutating func switchCouldNotStart() {
-        clear()
-    }
-
-    /// Drops everything (sleep, quit, app turned off, timeout).
-    mutating func clear() {
         inProgress = nil
-        waiting.removeAll()
-        readyAt = -.infinity
     }
 
-    private mutating func startNextIfReady(now: Double) -> Command {
-        guard inProgress == nil, !waiting.isEmpty, now >= readyAt else { return .none }
-        let next = waiting.removeFirst()
-        inProgress = (next, now)
-        return .switchNow(next)
+    /// Forgets any running switch (sleep, quit, app turned off).
+    mutating func reset() {
+        inProgress = nil
     }
 }

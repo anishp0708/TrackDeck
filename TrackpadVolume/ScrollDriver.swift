@@ -34,6 +34,9 @@ nonisolated final class ScrollDriver: NSObject, @unchecked Sendable {
     private static let recentFrameLimit = 48
 
     private let state = Mutex(State())
+    /// Puts the pointer back on its locked point. Called on every screen refresh while the
+    /// finger is down. Set once at start.
+    var holdPointer: (@Sendable () -> Void)?
     private let source: CGEventSource?
     private let runLoop: CFRunLoop
     /// Only touched on the scroll thread.
@@ -149,12 +152,14 @@ nonisolated final class ScrollDriver: NSObject, @unchecked Sendable {
 
     @objc private func step(_ link: CADisplayLink) {
         let time = link.targetTimestamp
-        let idle = state.withLock { state -> Bool in
-            guard var motion = state.motion else { return true }
+        let (idle, fingerDown) = state.withLock { state -> (Bool, Bool) in
+            guard var motion = state.motion else { return (true, false) }
             post(motion.frame(at: time), at: state.location)
             state.motion = motion.isFinished ? nil : motion
-            return motion.isFinished
+            return (motion.isFinished, motion.stage == .following)
         }
+        // While the finger is down, the pointer goes back on its locked point every frame.
+        if fingerDown { holdPointer?() }
         // Nothing to do: stop asking for frames until the next scroll.
         if idle { link.isPaused = true }
     }
@@ -207,6 +212,7 @@ nonisolated final class ScrollDriver: NSObject, @unchecked Sendable {
     private func post(_ events: [ScrollMotion.Event], at location: CGPoint?) {
         for event in events {
             Self.makeEvent(event, source: source, location: location)?.post(tap: .cghidEventTap)
+            ModifierKeys.shared.notePostedEvent()
         }
     }
 
