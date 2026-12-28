@@ -14,8 +14,11 @@ import Synchronization
 /// 2. If macOS has already moved the pointer before the tap sees the event, the tap puts it
 ///    straight back with CGWarpMouseCursorPosition (with the post-warp suppression delay at 0,
 ///    so the pointer doesn't lag afterwards).
-/// The tap is disabled whenever no gesture is active, so the pointer, clicks and scrolling
-/// are untouched outside a gesture. It runs on its own thread so a busy main thread can never
+/// 3. While a finger is in the mute corner (the "click guard"), the tap also swallows the left
+///    mouse down that tap to click would send, plus its matching up, and holds the pointer
+///    still without hiding it.
+/// The tap is disabled whenever none of this is needed, so the pointer, clicks and scrolling
+/// are untouched at all other times. It runs on its own thread so a busy main thread can never
 /// stall the mouse.
 ///
 /// Thread safety: `state` and `tap` are protected by mutexes; the tap callback runs on the
@@ -28,6 +31,32 @@ nonisolated final class PointerLock: @unchecked Sendable {
         var lastTouchFrame: TimeInterval = 0
         /// True while we have hidden the pointer (each hide must be matched by one show).
         var cursorHidden = false
+        /// Set while clicks are blocked for a mute-corner tap.
+        var clickGuard: ClickGuard?
+        /// Uptime when a left mouse down was swallowed, until its up arrives. Its up is
+        /// always swallowed too, so apps never see half a click.
+        var swallowedDownAt: TimeInterval?
+
+        /// Whether the event tap needs to be enabled.
+        var needsTap: Bool { frozen || clickGuard != nil || swallowedDownAt != nil }
+    }
+
+    /// Clicks are blocked from when a finger lands in the mute corner until shortly after
+    /// it lifts.
+    private struct ClickGuard {
+        /// Where the pointer is held while the guard is on.
+        var point: CGPoint
+        var startedAt: TimeInterval
+        /// nil while the finger is still down; then lift time + clickBlockAfterLift.
+        var endsAt: TimeInterval?
+
+        /// True once the guard should no longer block anything.
+        func isExpired(now: TimeInterval, lastTouchFrame: TimeInterval) -> Bool {
+            if now - startedAt > GestureConstants.clickBlockMaxDuration { return true }
+            if let endsAt { return now >= endsAt }
+            // Finger still down: touch data stopping means the lift was missed.
+            return now - lastTouchFrame > GestureConstants.frameTimeout + GestureConstants.clickBlockAfterLift
+        }
     }
 
     private let state = Mutex(State())
@@ -70,6 +99,8 @@ nonisolated final class PointerLock: @unchecked Sendable {
         guard Self.hasPermission else { return false }
 
         let mask = CGEventMask(1 << CGEventType.mouseMoved.rawValue)
+            | CGEventMask(1 << CGEventType.leftMouseDown.rawValue)
+            | CGEventMask(1 << CGEventType.leftMouseUp.rawValue)
         guard let port = CGEvent.tapCreate(
             tap: .cghidEventTap,
             place: .headInsertEventTap,
@@ -126,8 +157,11 @@ nonisolated final class PointerLock: @unchecked Sendable {
     /// While frozen, puts the pointer back if it has moved. Called on every touch frame.
     func holdPosition() {
         let current = state.withLock { $0 }
-        guard current.frozen else { return }
-        Self.warpBackIfMoved(to: current.point)
+        if current.frozen {
+            Self.warpBackIfMoved(to: current.point)
+        } else if let guardState = current.clickGuard {
+            Self.warpBackIfMoved(to: guardState.point)
+        }
     }
 
     /// Warps the pointer to `point` if it is more than half a point away from it.
@@ -156,8 +190,67 @@ nonisolated final class PointerLock: @unchecked Sendable {
                 $0.cursorHidden = false
             }
         }
+        updateTapEnabled()
+    }
+
+    /// Enables the tap exactly while something needs it.
+    private func updateTapEnabled() {
+        let needed = state.withLock { $0.needsTap }
         if let port = tap.withLock({ $0 }) {
-            CGEvent.tapEnable(tap: port, enable: false)
+            CGEvent.tapEnable(tap: port, enable: needed)
+        }
+    }
+
+    // MARK: - Click guard for the mute corner (main thread)
+
+    /// A finger landed in the mute corner with Command held: block clicks and keep the
+    /// pointer still (visible) until `endClickGuard()` plus a short delay.
+    func beginClickGuard() {
+        let point = CGEvent(source: nil)?.location ?? .zero
+        let now = ProcessInfo.processInfo.systemUptime
+        state.withLock {
+            $0.clickGuard = ClickGuard(point: point, startedAt: now, endsAt: nil)
+            $0.lastTouchFrame = now
+        }
+        updateTapEnabled()
+    }
+
+    /// The finger lifted: keep blocking for GestureConstants.clickBlockAfterLift, then stop.
+    /// The caller must call `expireClickGuardIfDone()` after that delay.
+    func endClickGuard() {
+        let now = ProcessInfo.processInfo.systemUptime
+        state.withLock {
+            guard $0.clickGuard != nil else { return }
+            $0.clickGuard?.endsAt = now + GestureConstants.clickBlockAfterLift
+        }
+    }
+
+    /// Turns the guard off once its time is up (or a safety limit is hit).
+    func expireClickGuardIfDone() {
+        let now = ProcessInfo.processInfo.systemUptime
+        state.withLock { Self.expireLocked(&$0, now: now) }
+        updateTapEnabled()
+    }
+
+    /// Stops blocking clicks immediately (sleep, quit, app turned off).
+    func cancelClickGuard() {
+        state.withLock { $0.clickGuard = nil }
+        updateTapEnabled()
+    }
+
+    /// True while clicks are being blocked or a swallowed click's up is still awaited.
+    var isGuardingClicks: Bool {
+        state.withLock { $0.clickGuard != nil || $0.swallowedDownAt != nil }
+    }
+
+    /// Clears an expired guard, and gives up waiting for a lost mouse up.
+    private static func expireLocked(_ state: inout State, now: TimeInterval) {
+        if let guardState = state.clickGuard,
+           guardState.isExpired(now: now, lastTouchFrame: state.lastTouchFrame) {
+            state.clickGuard = nil
+        }
+        if let downAt = state.swallowedDownAt, now - downAt > GestureConstants.clickBlockMaxDuration {
+            state.swallowedDownAt = nil
         }
     }
 
@@ -172,14 +265,17 @@ nonisolated final class PointerLock: @unchecked Sendable {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             // macOS turned the tap off; turn it back on if we're still frozen.
-            if state.withLock({ $0.frozen }), let port = tap.withLock({ $0 }) {
+            if state.withLock({ $0.needsTap }), let port = tap.withLock({ $0 }) {
                 CGEvent.tapEnable(tap: port, enable: true)
             }
             return Unmanaged.passUnretained(event)
 
+        case .leftMouseDown, .leftMouseUp:
+            return handleClick(type: type, event: event)
+
         case .mouseMoved:
             let current = state.withLock { $0 }
-            guard current.frozen else { return Unmanaged.passUnretained(event) }
+            guard current.frozen else { return holdForClickGuard(event: event) }
 
             // Independent safety net, in case the main thread is busy: release if touch data
             // stopped or Command is no longer held. Reads the live key state rather than the
@@ -199,6 +295,45 @@ nonisolated final class PointerLock: @unchecked Sendable {
         default:
             return Unmanaged.passUnretained(event)
         }
+    }
+
+    /// Swallows a left mouse down while the click guard is on, and always its matching up.
+    /// Never swallows an up whose down was let through.
+    private func handleClick(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        let now = ProcessInfo.processInfo.systemUptime
+        let swallow = state.withLock { state -> Bool in
+            Self.expireLocked(&state, now: now)
+            if type == .leftMouseDown {
+                if state.clickGuard != nil {
+                    state.swallowedDownAt = now
+                    return true
+                }
+                // A down we let through means any earlier swallowed down's up was lost;
+                // stop waiting so this click's up isn't swallowed by mistake.
+                state.swallowedDownAt = nil
+                return false
+            }
+            // Mouse up: swallow only if its down was swallowed.
+            if state.swallowedDownAt != nil {
+                state.swallowedDownAt = nil
+                return true
+            }
+            return false
+        }
+        return swallow ? nil : Unmanaged.passUnretained(event)
+    }
+
+    /// While the click guard is on (and no slide is active), swallows movement and keeps the
+    /// pointer where it was.
+    private func holdForClickGuard(event: CGEvent) -> Unmanaged<CGEvent>? {
+        let now = ProcessInfo.processInfo.systemUptime
+        let point = state.withLock { state -> CGPoint? in
+            Self.expireLocked(&state, now: now)
+            return state.clickGuard?.point
+        }
+        guard let point else { return Unmanaged.passUnretained(event) }
+        Self.warpBackIfMoved(to: point)
+        return nil
     }
 }
 

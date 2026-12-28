@@ -49,8 +49,12 @@ final class AppModel {
         }
         volumeSmoother = VolumeSmoother(onHeard: onHeard)
         brightnessSmoother = VolumeSmoother(onHeard: onHeard)
-        // Switching output device mid-gesture ends the gesture cleanly.
-        volume.onDeviceChanged = { [weak self] in self?.endGestureNow() }
+        // Switching output device mid-gesture ends the gesture cleanly, and a volume saved
+        // by a fallback mute no longer applies.
+        volume.onDeviceChanged = { [weak self] in
+            self?.endGestureNow()
+            self?.volumeSmoother?.forgetSavedVolume()
+        }
         trackpad.onFrame = { [weak self] frame in self?.handle(frame) }
         trackpad.onReset = { [weak self] in self?.endGestureNow() }
         trackpad.start()
@@ -70,6 +74,15 @@ final class AppModel {
         case .brightness(let value):
             brightness.updateHeard(value)
             hud.update(.brightness, value: value)
+        case .muteToggled(let result, let device):
+            // Show the outcome in the volume pill, then fade out as usual.
+            if let result {
+                volume.updateHeard(result, for: device)
+                hud.show(.volume, value: result.volume, muted: result.muted)
+            } else {
+                hud.show(.volume, value: nil)
+            }
+            hud.scheduleHide()
         }
     }
 
@@ -208,6 +221,8 @@ final class AppModel {
             // Freeze first, before any volume change, so the pointer never jumps.
             pointer.freeze()
             if let startVolume, let device = volume.controllableDevice {
+                // A slide changes the volume, so a fallback mute's saved value is stale.
+                volumeSmoother?.forgetSavedVolume()
                 volumeSmoother?.begin(.volume(device), start: startVolume)
                 hud.show(.volume, value: startVolume, muted: volume.isMuted)
             } else {
@@ -230,11 +245,31 @@ final class AppModel {
             if let finalValue { smoother(for: kind)?.finish(at: finalValue) }
             hud.scheduleHide()
             stopWatchdog()
+        case .muteTapBegan:
+            // Block the Command-click that tap to click would send, and hold the pointer.
+            pointer.beginClickGuard()
+            startWatchdog()
+        case .muteTapEnded(let toggle):
+            // Keep blocking a little longer; the watchdog turns the guard off afterwards.
+            pointer.endClickGuard()
+            startWatchdog()
+            if toggle { toggleMute() }
         }
         // Belt and braces: whenever no gesture is active, the pointer is free.
         if !engine.shouldFreezePointer {
             pointer.release()
         }
+    }
+
+    /// Toggles mute for the current output. The Core Audio work runs on the smoother's
+    /// background queue; the pill shows the result when it arrives.
+    private func toggleMute() {
+        guard let device = volume.currentDevice, let volumeSmoother else {
+            hud.show(.volume, value: nil)
+            hud.scheduleHide()
+            return
+        }
+        volumeSmoother.toggleMute(device)
     }
 
     private func smoother(for kind: GestureEngine.Kind) -> VolumeSmoother? {
@@ -245,6 +280,7 @@ final class AppModel {
     private func endGestureNow() {
         apply(engine.reset())
         pointer.release()
+        pointer.cancelClickGuard()
         stopWatchdog()
     }
 
@@ -262,9 +298,10 @@ final class AppModel {
 
     // MARK: - Safety watchdog
 
-    /// While a gesture is active, checks 20 times a second that Command is still held and
-    /// that touch data is still arriving (0.3 s timeout). Ends the gesture otherwise, so the
-    /// pointer can never stay frozen.
+    /// While a slide or mute tap is in progress, checks 20 times a second that Command is
+    /// still held and that touch data is still arriving (0.3 s timeout). Ends the slide
+    /// otherwise, so the pointer can never stay frozen, and turns the click guard off once
+    /// its time is up, so clicks can never stay blocked.
     private func startWatchdog() {
         stopWatchdog()
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
@@ -283,7 +320,8 @@ final class AppModel {
 
     private func checkWatchdog() {
         apply(engine.tick(now: Self.now, commandHeld: Self.isCommandHeld()))
-        if !engine.isActive {
+        pointer.expireClickGuardIfDone()
+        if !engine.isActive && !engine.isTrackingMuteTap && !pointer.isGuardingClicks {
             stopWatchdog()
         }
     }

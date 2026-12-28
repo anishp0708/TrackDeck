@@ -1,27 +1,40 @@
 import Foundation
 
-/// Pure gesture logic: turns touch frames + Command-key state into volume or brightness
-/// actions. No system calls, so it is fully unit-testable.
+/// Pure gesture logic: turns touch frames + Command-key state into volume, brightness and
+/// mute actions. No system calls, so it is fully unit-testable.
 nonisolated struct GestureEngine {
-    /// What a gesture controls.
+    /// What a slide controls.
     enum Kind: Equatable, Sendable {
-        /// Horizontal slide along the top-right strip.
+        /// Horizontal slide along the volume bar.
         case volume
-        /// Vertical slide along the right edge.
+        /// Vertical slide along the brightness bar.
         case brightness
+    }
+
+    /// The three areas a finger can land in. They never overlap.
+    enum Area: Equatable, Sendable {
+        case volumeBar
+        case muteCorner
+        case brightnessBar
     }
 
     /// What the caller should do after a frame. Values are 0...1.
     enum Action: Equatable {
         /// Nothing to do.
         case none
-        /// A gesture just started (caller should freeze the pointer and show the widget).
+        /// A slide just started (caller should freeze the pointer and show the widget).
         /// `start` is nil when there's nothing to control (no volume or brightness control).
         case began(Kind, start: Double?)
         /// Move the value toward this target (always a whole percent).
         case setTarget(Kind, Double)
-        /// The gesture ended (caller must release the pointer and land on `final`).
+        /// The slide ended (caller must release the pointer and land on `final`).
         case ended(Kind, final: Double?)
+        /// A finger landed in the mute corner with Command held: block clicks and keep the
+        /// pointer still until shortly after it lifts.
+        case muteTapBegan
+        /// That finger lifted (or tracking stopped). `toggle` is true only for a valid tap,
+        /// and is reported at most once per touch.
+        case muteTapEnded(toggle: Bool)
     }
 
     /// The slide currently in progress.
@@ -38,17 +51,27 @@ nonisolated struct GestureEngine {
         var passedDeadZone = false
     }
 
+    /// A finger resting in the mute corner, being watched to see if it's a valid tap.
+    private struct MuteTap {
+        let deviceID: Int
+        let fingerID: Int
+        let landedAt: Double
+        let start: TouchPoint
+        /// Cleared for good as soon as any rule is broken.
+        var stillValid = true
+    }
+
     /// Identifies one finger on one trackpad.
     private struct FingerKey: Hashable {
         let deviceID: Int
         let fingerID: Int
     }
 
-    /// Where a finger first landed.
+    /// Where a finger first landed. Decided once, from the first frame it appears in.
     private enum Landing {
-        /// Inside a start zone, and not yet used for a gesture.
-        case startZone(Kind)
-        /// Outside both zones, or already used: can't start a gesture.
+        /// Inside this area, and not yet used for a slide or tap.
+        case area(Area)
+        /// Outside every area, or already used: can't start anything.
         case notEligible
     }
 
@@ -60,40 +83,59 @@ nonisolated struct GestureEngine {
     var padHeightToWidth: Double = GestureConstants.defaultPadHeightToWidth
 
     private var active: ActiveGesture?
+    private var muteTap: MuteTap?
     /// Every finger currently down, and where it first landed.
     private var fingerLandings: [FingerKey: Landing] = [:]
     /// Target (percent) carried over to the next slide while Command stays held, so you can
-    /// lift your finger and slide again to keep going. Only used by a gesture of the same kind.
+    /// lift your finger and slide again to keep going. Only used by a slide of the same kind.
     private var carried: (kind: Kind, percent: Double)?
     /// Time of the last frame from the active trackpad (for the safety timeout).
     private var lastFrameTime: Double = 0
 
+    /// True while a slide is in progress.
     var isActive: Bool { active != nil }
 
-    /// What the active gesture controls, if any.
+    /// What the active slide controls, if any.
     var activeKind: Kind? { active?.kind }
 
-    /// The pointer must be frozen exactly while a gesture is active, and released otherwise.
+    /// True while a finger that landed in the mute corner is still down.
+    var isTrackingMuteTap: Bool { muteTap != nil }
+
+    /// The pointer must be frozen exactly while a slide is active, and released otherwise.
+    /// (The mute corner keeps the pointer still through PointerLock's click guard instead.)
     var shouldFreezePointer: Bool { active != nil }
 
-    // MARK: - Zone tests
+    // MARK: - Areas
 
-    /// Volume start zone.
+    /// The area containing this point, if any. The single source of truth for all areas:
+    /// x = 0.90 belongs to the right-hand areas and y = 0.85 to the top ones, so a point
+    /// can never be in two areas.
+    static func area(for point: TouchPoint) -> Area? {
+        if point.x >= GestureConstants.rightEdgeMinX {
+            return point.y >= GestureConstants.topStripMinY ? .muteCorner : .brightnessBar
+        }
+        if point.x >= GestureConstants.zoneMinX && point.y >= GestureConstants.zoneMinY {
+            return .volumeBar
+        }
+        return nil
+    }
+
+    /// Volume bar.
     static func isInStartZone(_ point: TouchPoint) -> Bool {
-        point.x >= GestureConstants.zoneMinX && point.x <= GestureConstants.zoneMaxX
-            && point.y >= GestureConstants.zoneMinY && point.y <= GestureConstants.zoneMaxY
+        area(for: point) == .volumeBar
     }
 
     static func isInBrightnessStartZone(_ point: TouchPoint) -> Bool {
-        point.x >= GestureConstants.brightnessZoneMinX && point.x <= GestureConstants.brightnessZoneMaxX
-            && point.y >= GestureConstants.brightnessZoneMinY && point.y <= GestureConstants.brightnessZoneMaxY
+        area(for: point) == .brightnessBar
     }
 
-    /// Which gesture a finger landing here would start, if any. The zones don't overlap.
+    /// Which slide a finger landing here would start, if any.
     static func startZone(for point: TouchPoint) -> Kind? {
-        if isInStartZone(point) { return .volume }
-        if isInBrightnessStartZone(point) { return .brightness }
-        return nil
+        switch area(for: point) {
+        case .volumeBar: .volume
+        case .brightnessBar: .brightness
+        case .muteCorner, nil: nil
+        }
     }
 
     /// Volume tracking zone.
@@ -113,7 +155,7 @@ nonisolated struct GestureEngine {
         kind == .brightness ? GestureConstants.brightnessMinPercent : 0
     }
 
-    /// Finger position along the gesture's axis, in trackpad widths.
+    /// Finger position along the slide's axis, in trackpad widths.
     /// Volume: x (right is louder). Brightness: y scaled to widths (up is brighter).
     private func travel(of point: TouchPoint, for kind: Kind) -> Double {
         switch kind {
@@ -128,10 +170,11 @@ nonisolated struct GestureEngine {
     /// - Parameters:
     ///   - frame: fingers currently touching one trackpad.
     ///   - commandHeld: live state of the Command key.
-    ///   - now: current time in seconds (any steady clock), used for the safety timeout.
-    ///   - currentVolume: the system volume; only called when a volume gesture starts (and not
+    ///   - now: current time in seconds (any steady clock), used for timing taps and the
+    ///     safety timeout.
+    ///   - currentVolume: the system volume; only called when a volume slide starts (and not
     ///     when continuing after lifting the finger). nil means the device has no volume control.
-    ///   - currentBrightness: the display brightness; only called when a brightness gesture
+    ///   - currentBrightness: the display brightness; only called when a brightness slide
     ///     starts. nil means there's no brightness control.
     mutating func process(
         _ frame: TouchFrame,
@@ -140,11 +183,15 @@ nonisolated struct GestureEngine {
         currentVolume: () -> Double?,
         currentBrightness: () -> Double? = { nil }
     ) -> Action {
-        updateFingerHistory(with: frame)
+        let newFingers = updateFingerHistory(with: frame)
         if !commandHeld { carried = nil }
 
+        if muteTap != nil {
+            return processMuteTap(frame, commandHeld: commandHeld, now: now)
+        }
+
         if var gesture = active {
-            // Frames from a different trackpad don't affect a gesture in progress.
+            // Frames from a different trackpad don't affect a slide in progress.
             guard frame.deviceID == gesture.deviceID else { return .none }
             lastFrameTime = now
 
@@ -192,15 +239,36 @@ nonisolated struct GestureEngine {
             return newTarget == target ? .none : .setTarget(gesture.kind, newTarget / 100)
         }
 
-        // Not active: check whether a gesture should start.
+        // Nothing in progress: check whether a slide or a mute tap should start.
         guard commandHeld,
               frame.touches.count == 1,
-              let finger = frame.touches.first,
-              case .startZone(let kind)? = fingerLandings[FingerKey(deviceID: frame.deviceID, fingerID: finger.id)],
-              Self.startZone(for: finger) == kind
+              let finger = frame.touches.first
         else {
             return .none
         }
+        let key = FingerKey(deviceID: frame.deviceID, fingerID: finger.id)
+        guard case .area(let area)? = fingerLandings[key] else { return .none }
+
+        // Whatever happens next, this finger can't start anything else until it lifts.
+        fingerLandings[key] = .notEligible
+        lastFrameTime = now
+
+        let kind: Kind
+        switch area {
+        case .muteCorner:
+            // A tap only counts if Command was already held when the finger landed.
+            guard newFingers.contains(key) else { return .none }
+            muteTap = MuteTap(deviceID: frame.deviceID, fingerID: finger.id, landedAt: now, start: finger)
+            return .muteTapBegan
+        case .volumeBar:
+            kind = .volume
+        case .brightnessBar:
+            kind = .brightness
+        }
+
+        // The area comes from where the finger first landed. If it has since drifted out
+        // of the slide's tracking zone (Command pressed late), don't start.
+        guard Self.isInTrackingZone(finger, for: kind) else { return .none }
 
         // Continue from the previous slide of the same kind if Command was held throughout;
         // otherwise read the current value once, now. A carried value never crosses over
@@ -216,27 +284,67 @@ nonisolated struct GestureEngine {
                                anchorTravel: travel(of: finger, for: kind),
                                anchorPercent: startPercent ?? 0,
                                targetPercent: startPercent)
-        // A finger can only start one gesture; it must lift before starting another.
-        fingerLandings[FingerKey(deviceID: frame.deviceID, fingerID: finger.id)] = .notEligible
-        lastFrameTime = now
         return .began(kind, start: startPercent.map { $0 / 100 })
     }
 
-    /// Safety check, called about 20 times a second while a gesture is active.
-    /// Ends the gesture if Command was released or touch data stopped arriving.
+    /// Watches the finger in the mute corner until it lifts.
+    private mutating func processMuteTap(_ frame: TouchFrame, commandHeld: Bool, now: Double) -> Action {
+        guard var tap = muteTap, frame.deviceID == tap.deviceID else { return .none }
+        lastFrameTime = now
+
+        let finger = frame.touches.first { $0.id == tap.fingerID }
+        let tooLong = now - tap.landedAt > GestureConstants.muteTapMaxDuration
+
+        // Any broken rule spoils the tap for good, even if things look fine again later.
+        if !commandHeld || frame.touches.count > 1 || tooLong {
+            tap.stillValid = false
+        }
+        if let finger {
+            let moved = hypot(finger.x - tap.start.x, finger.y - tap.start.y)
+            if moved >= GestureConstants.muteTapMaxMovement {
+                tap.stillValid = false
+            }
+        }
+
+        guard finger == nil else {
+            muteTap = tap
+            return .none
+        }
+
+        // The finger lifted: toggle once (the tap is cleared, so it can't fire again).
+        muteTap = nil
+        return .muteTapEnded(toggle: tap.stillValid)
+    }
+
+    /// Safety check, called about 20 times a second while a slide or tap is in progress.
+    /// Ends a slide if Command was released or touch data stopped arriving; drops a tap
+    /// (without toggling) if touch data stopped.
     mutating func tick(now: Double, commandHeld: Bool) -> Action {
         if !commandHeld { carried = nil }
+        let stale = now - lastFrameTime > GestureConstants.frameTimeout
+        if muteTap != nil {
+            if stale {
+                muteTap = nil
+                return .muteTapEnded(toggle: false)
+            }
+            if !commandHeld { muteTap?.stillValid = false }
+            return .none
+        }
         guard active != nil else { return .none }
-        if !commandHeld || now - lastFrameTime > GestureConstants.frameTimeout {
+        if !commandHeld || stale {
             return endGesture(keepTargetForNextSlide: false)
         }
         return .none
     }
 
-    /// Ends any gesture immediately (sleep, trackpad restart, app disabled, quit).
+    /// Ends any slide or tap immediately (sleep, trackpad restart, app disabled, quit).
     mutating func reset() -> Action {
         fingerLandings.removeAll()
         carried = nil
+        if muteTap != nil {
+            muteTap = nil
+            return .muteTapEnded(toggle: false)
+        }
         return active == nil ? .none : endGesture(keepTargetForNextSlide: false)
     }
 
@@ -251,7 +359,8 @@ nonisolated struct GestureEngine {
     }
 
     /// Records where each finger first landed and forgets fingers that lifted.
-    private mutating func updateFingerHistory(with frame: TouchFrame) {
+    /// Returns the fingers that appeared in this frame.
+    private mutating func updateFingerHistory(with frame: TouchFrame) -> Set<FingerKey> {
         let present = Set(frame.touches.map { FingerKey(deviceID: frame.deviceID, fingerID: $0.id) })
 
         // Forget fingers from this trackpad that are no longer touching.
@@ -259,12 +368,15 @@ nonisolated struct GestureEngine {
             fingerLandings[key] = nil
         }
 
-        // New fingers are eligible only if they landed inside a start zone.
+        // The area is decided once, from the first frame the finger appears in.
+        var newFingers: Set<FingerKey> = []
         for touch in frame.touches {
             let key = FingerKey(deviceID: frame.deviceID, fingerID: touch.id)
             if fingerLandings[key] == nil {
-                fingerLandings[key] = Self.startZone(for: touch).map(Landing.startZone) ?? .notEligible
+                fingerLandings[key] = Self.area(for: touch).map(Landing.area) ?? .notEligible
+                newFingers.insert(key)
             }
         }
+        return newFingers
     }
 }

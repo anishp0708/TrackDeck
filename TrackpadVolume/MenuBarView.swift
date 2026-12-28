@@ -79,10 +79,10 @@ struct MenuBarView: View {
         return value.formatted(.percent.precision(.fractionLength(0)))
     }
 
-    /// Volume change for one slide across the whole zone, e.g. "25%".
+    /// Change for one slide across half the pad's width, e.g. "25%".
     private var sensitivityPerSwipe: String {
-        let zoneWidth = GestureConstants.zoneMaxX - GestureConstants.zoneMinX
-        return (model.sensitivity * zoneWidth).formatted(.percent.precision(.fractionLength(0)))
+        let swipe = GestureConstants.sensitivityReferenceSwipe
+        return (model.sensitivity * swipe).formatted(.percent.precision(.fractionLength(0)))
     }
 
     private var touchData: some View {

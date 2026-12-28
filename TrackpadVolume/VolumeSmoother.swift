@@ -18,6 +18,9 @@ nonisolated enum SmoothedOutput: Sendable, Equatable {
 nonisolated enum HeardValue: Sendable, Equatable {
     case volume(HeardVolume, VolumeDevice)
     case brightness(Double)
+    /// The result of a mute-corner tap. The HeardVolume is nil when the device has neither a
+    /// mute control nor a volume control.
+    case muteToggled(HeardVolume?, VolumeDevice)
 }
 
 /// Glides the real system volume (or display brightness) toward a target on a background
@@ -55,6 +58,10 @@ nonisolated final class VolumeSmoother: @unchecked Sendable {
     private var current: Double = 0
     private var muted = false
     private var unmuteChecked = false
+    /// A mute tap waiting for a volume glide to finish, so the glide can't undo it.
+    private var pendingMuteToggle: VolumeDevice?
+    /// For devices without a mute control: the volume to restore on the next tap.
+    private var savedVolume: (device: VolumeDevice, volume: Double)?
 
     init(onHeard: @escaping @Sendable (HeardValue) -> Void) {
         self.onHeard = onHeard
@@ -88,7 +95,67 @@ nonisolated final class VolumeSmoother: @unchecked Sendable {
         }
     }
 
+    /// Toggles mute on the background queue, after any volume glide still settling.
+    /// Uses the device's mute control (keeping the volume level). Without one, sets the
+    /// volume to 0 and restores it on the next tap. The result arrives via `onHeard`.
+    func toggleMute(_ device: VolumeDevice) {
+        queue.async {
+            if self.timer == nil {
+                self.performMuteToggle(device)
+            } else {
+                // Run once the glide lands (see tick()).
+                self.pendingMuteToggle = device
+            }
+        }
+    }
+
+    /// Forgets a volume saved by a fallback mute (the device or volume changed meanwhile).
+    func forgetSavedVolume() {
+        queue.async { self.savedVolume = nil }
+    }
+
     // MARK: - Background queue
+
+    private func performMuteToggle(_ device: VolumeDevice) {
+        if CoreAudioVolume.canMute(device) {
+            let muted = CoreAudioVolume.isMuted(device)
+            CoreAudioVolume.setMuted(!muted, device)
+            // If the device is unmuted later by a volume slide, it must re-check.
+            self.muted = CoreAudioVolume.isMuted(device)
+            let volume = CoreAudioVolume.readVolume(device) ?? 0
+            publish(.muteToggled(HeardVolume(volume: volume, muted: self.muted), device))
+            return
+        }
+
+        guard device.method != .none, let volume = CoreAudioVolume.readVolume(device) else {
+            publish(.muteToggled(nil, device))
+            return
+        }
+
+        // No mute control: fall back to volume 0 and back. The saved value only counts if
+        // it's for this device and the volume is still the 0 we set.
+        if let saved = savedVolume, saved.device == device, volume == 0 {
+            CoreAudioVolume.writeVolume(saved.volume, to: device)
+            savedVolume = nil
+        } else if volume > 0 {
+            savedVolume = (device, volume)
+            CoreAudioVolume.writeVolume(0, to: device)
+        } else {
+            // Already silent and nothing to restore: nothing to do.
+            savedVolume = nil
+        }
+        let now = CoreAudioVolume.readVolume(device) ?? 0
+        publish(.muteToggled(HeardVolume(volume: now, muted: false), device))
+    }
+
+    /// Stops the timer, then runs a mute tap that was waiting for the glide to land.
+    private func stopTimerAndRunPendingMute() {
+        stopTimer()
+        if let device = pendingMuteToggle {
+            pendingMuteToggle = nil
+            performMuteToggle(device)
+        }
+    }
 
     private func startTimerIfNeeded() {
         guard timer == nil else { return }
@@ -109,7 +176,7 @@ nonisolated final class VolumeSmoother: @unchecked Sendable {
     private func tick() {
         let snapshot = request.withLock { $0 }
         guard let output = snapshot.output else {
-            stopTimer()
+            stopTimerAndRunPendingMute()
             return
         }
 
@@ -167,7 +234,7 @@ nonisolated final class VolumeSmoother: @unchecked Sendable {
                 request.finishing = false
                 return true
             }
-            if finished { stopTimer() }
+            if finished { stopTimerAndRunPendingMute() }
         }
     }
 

@@ -5,25 +5,56 @@ import Foundation
 /// Trackpad coordinates are normalized: x runs 0 (left) to 1 (right),
 /// y runs 0 (edge nearest you) to 1 (top edge, near the keyboard).
 nonisolated enum GestureConstants {
-    /// Left edge of the volume zone (right half of the pad).
-    static let zoneMinX: Double = 0.5
-    /// Right edge of the volume zone.
-    static let zoneMaxX: Double = 1.0
-    /// Bottom edge of the volume zone (top 15% of the pad).
-    static let zoneMinY: Double = 0.85
-    /// Top edge of the volume zone.
-    static let zoneMaxY: Double = 1.0
-    /// Once a gesture has started, the finger may drift down to this y and still be tracked.
-    static let trackingMinY: Double = 0.70
+    // MARK: Areas
+    //
+    // Three areas that never overlap, built from two shared borders:
+    //
+    //   y >= 0.85  | volume bar (x 0.50 up to 0.90)   | mute corner (x >= 0.90) |
+    //   y <  0.85  |                                  | brightness bar (x >= 0.90) |
+    //
+    // A finger exactly on a border belongs to the area to its right (x = 0.90) or above
+    // it (y = 0.85), so every point is in at most one area.
 
-    /// Brightness start zone: a strip along the right edge, below the volume zone.
-    static let brightnessZoneMinX: Double = 0.90
-    static let brightnessZoneMaxX: Double = 1.0
-    static let brightnessZoneMinY: Double = 0.28
-    static let brightnessZoneMaxY: Double = 0.55
-    /// Once a brightness gesture has started, it's tracked anywhere right of this x, at any
-    /// height, so a slide can run past the strip.
+    /// Shared vertical border: the volume bar ends here; the mute corner and brightness bar
+    /// start here.
+    static let rightEdgeMinX: Double = 0.90
+    /// Shared horizontal border: the volume bar and mute corner start here; the brightness
+    /// bar ends here.
+    static let topStripMinY: Double = 0.85
+    /// Left edge of the volume bar.
+    static let zoneMinX: Double = 0.5
+    /// Right edge of the volume bar (not included).
+    static let zoneMaxX: Double = rightEdgeMinX
+    /// Bottom edge of the volume bar.
+    static let zoneMinY: Double = topStripMinY
+    /// Bottom edge of the brightness bar.
+    static let brightnessZoneMinY: Double = 0
+    /// Top edge of the brightness bar (not included).
+    static let brightnessZoneMaxY: Double = topStripMinY
+
+    // MARK: Tracking after the start
+
+    /// Once a volume slide has started, the finger may drift down to this y and still be
+    /// tracked (at any x, so it can run through the corner to the edge).
+    static let trackingMinY: Double = 0.70
+    /// Once a brightness slide has started, it's tracked anywhere right of this x, at any
+    /// height (so it can run up through the corner to the top).
     static let brightnessTrackingMinX: Double = 0.75
+
+    // MARK: Mute tap
+
+    /// The finger must lift within this many seconds of landing.
+    static let muteTapMaxDuration: Double = 0.3
+    /// The finger must move less than this (normalized pad units) between landing and lifting.
+    static let muteTapMaxMovement: Double = 0.03
+    /// Clicks stay blocked (and the pointer still) this long after the finger lifts, to
+    /// catch the click that tap to click sends after a tap.
+    static let clickBlockAfterLift: Double = 0.35
+    /// Safety limit: clicks are never blocked for longer than this in one go (seconds).
+    static let clickBlockMaxDuration: Double = 3.0
+
+    // MARK: Values
+
     /// Brightness never goes below this (percent), so the screen can't go black.
     static let brightnessMinPercent: Double = 1
     /// Trackpad height divided by width, used when the real size can't be read. Vertical
@@ -31,9 +62,11 @@ nonisolated enum GestureConstants {
     static let defaultPadHeightToWidth: Double = 0.62
     /// Default change per unit of finger travel, measured in trackpad widths (the menu slider
     /// can change it). Used for both volume (horizontal) and brightness (vertical).
-    /// 0.5 means sliding across the full zone (half the pad's width) changes the volume by 25%:
+    /// 0.5 means sliding across half the pad's width changes the volume by 25%:
     /// 1% of volume for every 2% of the trackpad's width.
     static let defaultSensitivity: Double = 0.5
+    /// The swipe length (half the pad's width) used for the menu's "per swipe" number.
+    static let sensitivityReferenceSwipe: Double = 0.5
     /// Range offered by the Sensitivity slider in the menu (5% ... 100% per full swipe).
     static let sensitivityRange: ClosedRange<Double> = 0.1...2.0
     /// Finger travel (in trackpad widths) ignored at the start so a resting finger does nothing.

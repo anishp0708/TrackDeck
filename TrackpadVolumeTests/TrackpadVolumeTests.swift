@@ -37,8 +37,8 @@ struct GestureEngineTests {
 
     @Test func touchingNeverMakesVolumeJump() {
         var engine = GestureEngine()
-        #expect(feed(&engine, frame(finger(0.95, 0.95)), volume: 0.2) == .began(.volume, start: 0.2))
-        #expect(feed(&engine, frame(finger(0.95, 0.95)), volume: 0.2) == .none)
+        #expect(feed(&engine, frame(finger(0.85, 0.95)), volume: 0.2) == .began(.volume, start: 0.2))
+        #expect(feed(&engine, frame(finger(0.85, 0.95)), volume: 0.2) == .none)
     }
 
     @Test func doesNotStartOutsideZone() {
@@ -163,7 +163,7 @@ struct GestureEngineTests {
 
     @Test func clampsAtZeroVolume() {
         var engine = GestureEngine()
-        #expect(feed(&engine, frame(finger(0.9, 0.9)), volume: 0.05) == .began(.volume, start: 0.05))
+        #expect(feed(&engine, frame(finger(0.89, 0.9)), volume: 0.05) == .began(.volume, start: 0.05))
         #expect(percent(of: feed(&engine, frame(finger(0.5, 0.9)), volume: 0.05)) == 0)
         #expect(feed(&engine, frame(finger(0.5, 0.95)), volume: 0.05) == .none)
     }
@@ -375,10 +375,10 @@ struct GestureEngineTests {
                 == .began(.brightness, start: 0.3))
         #expect(engine.activeKind == .brightness)
 
-        // Just outside the strip (too far left, too high, too low) doesn't start anything.
-        for (x, y) in [(0.88, 0.4), (0.95, 0.6), (0.95, 0.25)] {
+        // Just outside the bar (too far left, or up in the mute corner) doesn't start a slide.
+        for (x, y) in [(0.88, 0.4), (0.89, 0.1), (0.95, 0.9)] {
             var outside = GestureEngine()
-            #expect(feedBoth(&outside, frame(finger(x, y))) == .none)
+            #expect(feedBoth(&outside, frame(finger(x, y))) != .began(.brightness, start: 0.5))
             #expect(!outside.isActive)
         }
     }
@@ -474,6 +474,8 @@ struct GestureEngineTests {
             switch action {
             case .began(let kind, _), .setTarget(let kind, _), .ended(let kind, _):
                 #expect(kind == .brightness)
+            case .muteTapBegan, .muteTapEnded:
+                Issue.record("a brightness slide must never trigger mute")
             case .none:
                 break
             }
@@ -491,7 +493,7 @@ struct GestureEngineTests {
             Issue.record("brightness must not be read during a volume gesture")
             return 0.5
         }
-        #expect(engine.process(frame(finger(0.95, 0.9)), commandHeld: true,
+        #expect(engine.process(frame(finger(0.85, 0.9)), commandHeld: true,
                                currentVolume: { 0.5 }, currentBrightness: readBrightness)
                 == .began(.volume, start: 0.5))
         // Dropping below the volume tracking area ends the volume gesture...
@@ -546,5 +548,225 @@ struct GestureEngineTests {
         #expect(feedBoth(&engine, frame(finger(0.95, 0.4)), brightness: nil) == .began(.brightness, start: nil))
         #expect(feedBoth(&engine, frame(finger(0.95, 0.9)), brightness: nil) == .none)
         #expect(feedBoth(&engine, frame(), brightness: nil) == .ended(.brightness, final: nil))
+    }
+
+    // MARK: Areas
+
+    @Test func everyPointBelongsToAtMostOneArea() {
+        // The areas share their borders instead of having separate numbers.
+        #expect(GestureConstants.zoneMaxX == GestureConstants.rightEdgeMinX)
+        #expect(GestureConstants.zoneMinY == GestureConstants.topStripMinY)
+        #expect(GestureConstants.brightnessZoneMaxY == GestureConstants.topStripMinY)
+
+        // A fine grid that includes the exact borders 0.5, 0.85 and 0.9.
+        for xi in 0...200 {
+            for yi in 0...200 {
+                let point = finger(Double(xi) / 200, Double(yi) / 200)
+                let memberships = [
+                    GestureEngine.isInStartZone(point),
+                    GestureEngine.area(for: point) == .muteCorner,
+                    GestureEngine.isInBrightnessStartZone(point),
+                ].filter { $0 }.count
+                #expect(memberships <= 1)
+            }
+        }
+    }
+
+    @Test func areasAndTheirBorders() {
+        let cases: [(Double, Double, GestureEngine.Area?)] = [
+            (0.50, 0.85, .volumeBar),       // bottom-left corner of the volume bar
+            (0.4999, 0.95, nil),            // just left of it
+            (0.8999, 0.85, .volumeBar),     // right up against the corner
+            (0.75, 0.8499, nil),            // just below the volume bar
+            (0.90, 0.85, .muteCorner),      // the corner's bottom-left point
+            (0.90, 1.0, .muteCorner),
+            (1.0, 0.85, .muteCorner),
+            (0.90, 0.8499, .brightnessBar), // just below the corner
+            (1.0, 0.0, .brightnessBar),
+            (0.95, 0.0, .brightnessBar),
+            (0.8999, 0.5, nil),             // just left of the brightness bar
+        ]
+        for (x, y, expected) in cases {
+            #expect(GestureEngine.area(for: finger(x, y)) == expected, "(\(x), \(y))")
+        }
+
+        // And the engine starts the matching thing for a finger landing on each border.
+        var corner = GestureEngine()
+        #expect(feedBoth(&corner, frame(finger(0.90, 0.85))) == .muteTapBegan)
+        var bright = GestureEngine()
+        #expect(feedBoth(&bright, frame(finger(0.90, 0.8499))) == .began(.brightness, start: 0.5))
+        var vol = GestureEngine()
+        #expect(feedBoth(&vol, frame(finger(0.8999, 0.85))) == .began(.volume, start: 0.5))
+    }
+
+    /// True if any action is a mute action.
+    private func containsMute(_ actions: [GestureEngine.Action]) -> Bool {
+        actions.contains { action in
+            switch action {
+            case .muteTapBegan, .muteTapEnded: true
+            default: false
+            }
+        }
+    }
+
+    @Test func volumeSlideRunsThroughTheCornerAndStaysVolume() {
+        var engine = GestureEngine()
+        var actions = [feedBoth(&engine, frame(finger(0.8, 0.9)))]
+        #expect(actions[0] == .began(.volume, start: 0.5))
+        for x in [0.85, 0.9, 0.95, 1.0] {
+            actions.append(feedBoth(&engine, frame(finger(x, 0.95))))
+            #expect(engine.activeKind == .volume)
+        }
+        // 0.2 of the width at the default sensitivity is +10%.
+        #expect(actions.last == .setTarget(.volume, 0.6))
+        let end = feedBoth(&engine, frame())
+        #expect(end == .ended(.volume, final: 0.6))
+        #expect(!containsMute(actions + [end]))
+    }
+
+    @Test func brightnessSlideRunsThroughTheCornerAndStaysBrightness() {
+        var engine = GestureEngine()
+        engine.padHeightToWidth = 0.5
+        var actions = [feedBoth(&engine, frame(finger(0.95, 0.6)))]
+        #expect(actions[0] == .began(.brightness, start: 0.5))
+        for y in [0.7, 0.8, 0.9, 1.0] {
+            actions.append(feedBoth(&engine, frame(finger(0.95, y))))
+            #expect(engine.activeKind == .brightness)
+        }
+        // 0.4 of the height = 0.2 of the width = +10%.
+        #expect(actions.last == .setTarget(.brightness, 0.6))
+        let end = feedBoth(&engine, frame())
+        #expect(end == .ended(.brightness, final: 0.6))
+        #expect(!containsMute(actions + [end]))
+    }
+
+    @Test func cornerSlidingIntoVolumeBarDoesNothing() {
+        var engine = GestureEngine()
+        let noRead: () -> Double? = { Issue.record("nothing must be read"); return 0.5 }
+        func step(_ touches: TouchPoint..., at time: Double) -> GestureEngine.Action {
+            engine.process(TouchFrame(deviceID: 1, touches: touches), commandHeld: true, now: time,
+                           currentVolume: noRead, currentBrightness: noRead)
+        }
+        #expect(step(finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        #expect(step(finger(0.85, 0.95), at: 0.05) == .none)
+        #expect(step(finger(0.6, 0.95), at: 0.1) == .none)
+        #expect(!engine.isActive)
+        #expect(step(at: 0.15) == .muteTapEnded(toggle: false))
+    }
+
+    @Test func cornerSlidingIntoBrightnessBarDoesNothing() {
+        var engine = GestureEngine()
+        let noRead: () -> Double? = { Issue.record("nothing must be read"); return 0.5 }
+        func step(_ touches: TouchPoint..., at time: Double) -> GestureEngine.Action {
+            engine.process(TouchFrame(deviceID: 1, touches: touches), commandHeld: true, now: time,
+                           currentVolume: noRead, currentBrightness: noRead)
+        }
+        #expect(step(finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        #expect(step(finger(0.95, 0.6), at: 0.05) == .none)
+        #expect(step(finger(0.95, 0.3), at: 0.1) == .none)
+        #expect(!engine.isActive)
+        #expect(step(at: 0.15) == .muteTapEnded(toggle: false))
+    }
+
+    // MARK: Mute tap
+
+    /// Feeds a timed frame for the mute-tap tests.
+    private func tap(_ engine: inout GestureEngine, _ touches: TouchPoint..., at time: Double,
+                     command: Bool = true) -> GestureEngine.Action {
+        engine.process(TouchFrame(deviceID: 1, touches: touches), commandHeld: command, now: time,
+                       currentVolume: { 0.5 }, currentBrightness: { 0.5 })
+    }
+
+    @Test func goodTapTogglesMuteOnceOnLift() {
+        var engine = GestureEngine()
+        #expect(tap(&engine, finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        #expect(engine.isTrackingMuteTap)
+        #expect(!engine.shouldFreezePointer)   // the corner uses the click guard instead
+        // A small wobble is fine.
+        #expect(tap(&engine, finger(0.96, 0.955), at: 0.05) == .none)
+        #expect(tap(&engine, finger(0.955, 0.95), at: 0.1) == .none)
+        #expect(tap(&engine, at: 0.2) == .muteTapEnded(toggle: true))
+        // Never again for the same touch.
+        #expect(tap(&engine, at: 0.21) == .none)
+        #expect(engine.tick(now: 0.25, commandHeld: true) == .none)
+        #expect(engine.reset() == .none)
+        #expect(!engine.isTrackingMuteTap)
+    }
+
+    @Test func tapHeldTooLongDoesNothing() {
+        var engine = GestureEngine()
+        #expect(tap(&engine, finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        #expect(tap(&engine, finger(0.95, 0.95), at: 0.2) == .none)
+        #expect(tap(&engine, finger(0.95, 0.95), at: 0.32) == .none)
+        #expect(tap(&engine, at: 0.35) == .muteTapEnded(toggle: false))
+    }
+
+    @Test func tapThatMovesTooFarDoesNothing() {
+        var engine = GestureEngine()
+        #expect(tap(&engine, finger(0.95, 0.92), at: 0) == .muteTapBegan)
+        #expect(tap(&engine, finger(0.95, 0.96), at: 0.05) == .none)  // moved 0.04
+        // Coming back doesn't make it valid again.
+        #expect(tap(&engine, finger(0.95, 0.92), at: 0.1) == .none)
+        #expect(tap(&engine, at: 0.15) == .muteTapEnded(toggle: false))
+    }
+
+    @Test func tapWithTwoFingersDoesNothing() {
+        // A second finger at any point spoils the tap, even if it lifts first.
+        var engine = GestureEngine()
+        #expect(tap(&engine, finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        #expect(tap(&engine, finger(0.95, 0.95), finger(0.3, 0.3, id: 2), at: 0.05) == .none)
+        #expect(tap(&engine, finger(0.95, 0.95), at: 0.08) == .none)
+        #expect(tap(&engine, at: 0.1) == .muteTapEnded(toggle: false))
+
+        // Two fingers landing together never start a tap.
+        var both = GestureEngine()
+        #expect(tap(&both, finger(0.95, 0.95), finger(0.3, 0.3, id: 2), at: 0) == .none)
+        #expect(tap(&both, at: 0.1) == .none)
+        #expect(!both.isTrackingMuteTap)
+    }
+
+    @Test func tapWithoutCommandDoesNothing() {
+        // No Command when landing: nothing at all, even if Command is pressed before lifting.
+        var engine = GestureEngine()
+        #expect(tap(&engine, finger(0.95, 0.95), at: 0, command: false) == .none)
+        #expect(tap(&engine, finger(0.95, 0.95), at: 0.05) == .none)
+        #expect(tap(&engine, at: 0.1) == .none)
+        #expect(!engine.isTrackingMuteTap)
+
+        // Command released before the lift: no toggle.
+        var released = GestureEngine()
+        #expect(tap(&released, finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        #expect(tap(&released, finger(0.95, 0.95), at: 0.05, command: false) == .none)
+        #expect(tap(&released, at: 0.1) == .muteTapEnded(toggle: false))
+    }
+
+    @Test func tapIsDroppedIfTouchDataStops() {
+        var engine = GestureEngine()
+        #expect(tap(&engine, finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        #expect(engine.tick(now: 0.2, commandHeld: true) == .none)
+        #expect(engine.tick(now: 0.4, commandHeld: true) == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, at: 0.45) == .none)
+    }
+
+    @Test func resetDuringTapNeverToggles() {
+        var engine = GestureEngine()
+        #expect(tap(&engine, finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        #expect(engine.reset() == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, at: 0.1) == .none)
+    }
+
+    @Test func noCarryOverBetweenBarsWhenSwitchingWithCommandHeld() {
+        var engine = GestureEngine()
+        engine.padHeightToWidth = 0.5
+        // Volume 50 -> 60, lift (Command held), then the brightness bar.
+        #expect(feedBoth(&engine, frame(finger(0.6, 0.9)), volume: 0.5) == .began(.volume, start: 0.5))
+        #expect(percent(of: feedBoth(&engine, frame(finger(0.8, 0.9)))) == 60)
+        #expect(feedBoth(&engine, frame()) == .ended(.volume, final: 0.6))
+        #expect(feedBoth(&engine, frame(finger(0.95, 0.3, id: 2)), brightness: 0.2)
+                == .began(.brightness, start: 0.2))
+        #expect(brightnessPercent(of: feedBoth(&engine, frame(finger(0.95, 0.5, id: 2)), brightness: 0.2)) == 25)
+        #expect(feedBoth(&engine, frame()) == .ended(.brightness, final: 0.25))
+        // Back to volume: read fresh, not 60 and not 25.
+        #expect(feedBoth(&engine, frame(finger(0.6, 0.9, id: 3)), volume: 0.4) == .began(.volume, start: 0.4))
     }
 }
