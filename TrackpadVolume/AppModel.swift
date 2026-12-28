@@ -66,7 +66,7 @@ final class AppModel {
         brightnessSmoother = VolumeSmoother(onHeard: onHeard)
         // Switching output device mid-gesture ends the gesture cleanly.
         volume.onDeviceChanged = { [weak self] in
-            self?.endGestureNow(.touchDataStopped)
+            self?.endGestureNow()
         }
         trackpad.onFrame = { [weak self] frame in self?.handle(frame) }
         // Scrolling gets every touch frame straight from the trackpad's thread.
@@ -75,10 +75,10 @@ final class AppModel {
         // However the lock ends (even on the tap's own thread), the stand-in picture goes too.
         pointer.onReleased = { [weak self] in
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.pointerFreedElsewhere() }
+                MainActor.assumeIsolated { self?.hideStandInIfUnlocked() }
             }
         }
-        trackpad.onReset = { [weak self] in self?.endGestureNow(.touchDataStopped) }
+        trackpad.onReset = { [weak self] in self?.endGestureNow() }
         trackpad.start()
         // A track change mid-scrub cancels the jump.
         media.onTrackChange = { [weak self] trackID in
@@ -181,7 +181,7 @@ final class AppModel {
     /// Called on quit: end everything and give the pointer back.
     func shutdown() {
         spaceGate.reset()
-        endGestureNow(.quit)
+        endGestureNow()
         // Leave no perl process behind.
         media.stopForQuit()
         trackpad.stop()
@@ -196,7 +196,7 @@ final class AppModel {
                 media.start()
             } else {
                 spaceGate.reset()
-                endGestureNow(.appTurnedOff)
+                endGestureNow()
                 media.stop()
             }
         }
@@ -215,12 +215,6 @@ final class AppModel {
     var scrollSpeed: Double {
         get { settings.scrollSpeed }
         set { settings.scrollSpeed = newValue }
-    }
-
-    /// The pointer stretch during Command + Shift gestures (takes effect from the next touch).
-    var pointerAnimation: Bool {
-        get { settings.pointerAnimation }
-        set { settings.pointerAnimation = newValue }
     }
 
     // MARK: - Accessibility permission
@@ -295,7 +289,7 @@ final class AppModel {
 
         // A physical click during a space swipe already gave the pointer back; give up the swipe.
         if pointer.takeReleasedByClick() {
-            apply(engine.cancelSpaceSwipe(), ending: .click)
+            apply(engine.cancelSpaceSwipe())
         }
 
         engine.sensitivity = settings.sensitivity
@@ -314,23 +308,13 @@ final class AppModel {
             // Called once, when a scrub starts. Uses the stream's last report; no process runs.
             media.gestureStart()
         }
-        // If this frame ends a Command + Shift gesture, how: only a lift springs back.
-        let ending: PointerStretch.Ending = frame.touches.isEmpty ? .lift
-            : frame.touches.count > 1 ? .secondFinger : .keyRelease
-        apply(action, ending: ending)
-        // The pointer picture stretches with the finger (once the direction is decided).
-        if pointerStandIn.isFollowingFinger {
-            pointerStandIn.follow(engine.commandShiftPull(in: frame))
-        }
+        apply(action)
         // Put the pointer back on every touch frame while frozen, in case macOS moved it
         // before the event tap could stop it.
         pointer.holdPosition()
     }
 
-    /// `ending` says how a Command + Shift gesture ended, if this action ends one: a lift
-    /// springs the pointer picture back; anything else brings the real pointer back at once.
-    private func apply(_ action: GestureEngine.Action,
-                       ending: PointerStretch.Ending = .touchDataStopped) {
+    private func apply(_ action: GestureEngine.Action) {
         switch action {
         case .none:
             break
@@ -378,13 +362,13 @@ final class AppModel {
         case .spaceSwipeBegan:
             // Hold the pointer while Command + Shift stay held; a physical click gives it
             // straight back and goes through as a normal click. The real pointer twitches a
-            // few points before each put-back, so it's hidden and a picture of it is shown
-            // on the locked point instead, which stretches with the swipe (PointerStandIn).
-            pointer.freeze(hideCursor: false, requiredFlags: [.maskCommand, .maskShift],
+            // few points before each put-back, so it's hidden and a still picture of it is
+            // shown on the locked point instead (see PointerStandIn).
+            let look = PointerStandIn.currentPointer()
+            pointer.freeze(hideCursor: true, requiredFlags: [.maskCommand, .maskShift],
                            releaseOnClick: true)
-            if let point = pointer.lockedPoint {
-                let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                pointerStandIn.begin(at: point, stretchOff: !settings.pointerAnimation || reduceMotion)
+            if let point = pointer.lockedPoint, pointer.isCursorHidden {
+                pointerStandIn.show(look, at: point)
             }
             startWatchdog()
         case .switchSpace(let direction):
@@ -394,7 +378,6 @@ final class AppModel {
             }
         case .spaceSwipeEnded:
             pointer.release()
-            pointerStandIn.end(ending)
         case .scrollBegan(let start):
             // The pointer stays locked where the finger landed (since `.spaceSwipeBegan`),
             // and every scroll event, glide included, goes to that point, so the scroll
@@ -409,7 +392,6 @@ final class AppModel {
                            time: start.time, location: location, settings: scrollSettings)
         case .scrollEnded(let lifted):
             pointer.release()
-            pointerStandIn.end(ending)
             if lifted {
                 // Usually already seen on the trackpad's thread; glides if it was quick.
                 scroller.fingerLifted()
@@ -438,18 +420,12 @@ final class AppModel {
         if !engine.shouldFreezePointer {
             pointer.release()
         }
-        // And the pointer picture never outlives its finger.
-        if !engine.isTrackingSpaceSwipe && pointerStandIn.isFollowingFinger {
-            pointerStandIn.end(ending)
-        }
+        hideStandInIfUnlocked()
     }
 
-    /// The pointer lock let go on its own (its safety check, on the tap's thread): if the
-    /// picture is still following a finger, bring the real pointer back at once.
-    private func pointerFreedElsewhere() {
-        if !pointer.isFrozen && pointerStandIn.isFollowingFinger {
-            pointerStandIn.end(.keyRelease)
-        }
+    /// Takes the stand-in pointer picture away once the real pointer is back.
+    private func hideStandInIfUnlocked() {
+        if !pointer.isFrozen { pointerStandIn.hide() }
     }
 
     /// Scroll pixels for one trackpad width of finger travel that move the page exactly as
@@ -488,7 +464,7 @@ final class AppModel {
             MainActor.assumeIsolated {
                 self?.spaceGate.reset()
                 // Ends any gesture (scroll and glide included) and frees the pointer.
-                self?.endGestureNow(.sleep)
+                self?.endGestureNow()
                 self?.media.stop()
             }
         }
@@ -523,11 +499,9 @@ final class AppModel {
         kind == .volume ? volumeSmoother : brightnessSmoother
     }
 
-    /// Ends any active gesture and always gives the pointer back (the real one, at once,
-    /// even during a spring back).
-    private func endGestureNow(_ ending: PointerStretch.Ending) {
-        apply(engine.reset(), ending: ending)
-        pointerStandIn.end(ending)
+    /// Ends any active gesture and always gives the pointer back.
+    private func endGestureNow() {
+        apply(engine.reset())
         // Glide included.
         scroller.stop()
         pointer.release()
@@ -571,13 +545,11 @@ final class AppModel {
 
     private func checkWatchdog() {
         if pointer.takeReleasedByClick() {
-            apply(engine.cancelSpaceSwipe(), ending: .click)
+            apply(engine.cancelSpaceSwipe())
         }
         let keys = Keys.now
-        let keysHeld = keys.command && keys.shift
         apply(engine.tick(now: Self.now, commandHeld: keys.command, shiftHeld: keys.shift,
-                          controlOrOptionHeld: keys.controlOrOption),
-              ending: keysHeld ? .touchDataStopped : .keyRelease)
+                          controlOrOptionHeld: keys.controlOrOption))
         pointer.expireClickGuardIfDone()
         if !engine.isActive && !engine.isTrackingPlayPauseTap && !engine.isTrackingSpaceSwipe
             && !engine.isTrackingMediaScrub && !pointer.isGuardingClicks {

@@ -226,23 +226,6 @@ nonisolated struct GestureEngine {
     /// True while a Command + Shift touch is scrolling.
     var isScrolling: Bool { spaceSwipe?.choice == .scroll }
 
-    /// How far the Command + Shift finger has moved from where it landed, along the decided
-    /// direction (for the pointer stretch). nil while undecided, or when there's no such touch
-    /// or its finger isn't in `frame`. Only reads; never changes the gesture.
-    func commandShiftPull(in frame: TouchFrame) -> PointerStretch.Pull? {
-        guard let swipe = spaceSwipe, frame.deviceID == swipe.deviceID,
-              let finger = frame.touches.first(where: { $0.id == swipe.fingerID }) else { return nil }
-        switch swipe.choice {
-        case .undecided:
-            return nil
-        case .spaceSwipe:
-            return PointerStretch.Pull(axis: .horizontal, distance: finger.x - swipe.start.x)
-        case .scroll:
-            return PointerStretch.Pull(axis: .vertical,
-                                       distance: (finger.y - swipe.start.y) * padHeightToWidth)
-        }
-    }
-
     /// True while a media scrub is in progress.
     var isTrackingMediaScrub: Bool { mediaScrub != nil }
 

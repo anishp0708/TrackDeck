@@ -542,7 +542,7 @@ nonisolated private func modifierTapCallback(
 /// looked up at runtime; if it's missing, the pointer simply isn't hidden and the put-back
 /// behavior still applies. macOS shows the pointer again automatically if the app quits or
 /// crashes, because hiding belongs to the app's own WindowServer connection.
-nonisolated enum BackgroundCursor {
+nonisolated private enum BackgroundCursor {
     private typealias DefaultConnectionFunction = @convention(c) () -> Int32
     private typealias SetConnectionPropertyFunction =
         @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32

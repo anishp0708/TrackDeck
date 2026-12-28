@@ -71,9 +71,6 @@ struct MenuBarView: View {
                 Slider(value: $model.scrollSpeed, in: GestureConstants.scrollSpeedRange, step: 0.05)
             }
 
-            Toggle("Pointer animation", isOn: $model.pointerAnimation)
-                .help("Stretch the pointer during Command + Shift swipes and scrolls.")
-
             Toggle("Show touch data", isOn: $model.showTouchData)
 
             if model.showTouchData {
