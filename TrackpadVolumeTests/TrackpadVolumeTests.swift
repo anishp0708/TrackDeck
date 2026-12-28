@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Testing
@@ -2805,5 +2806,26 @@ struct PointerStretchTests {
         #expect(engine.isScrolling)
         let downward = engine.commandShiftPull(in: frame(0.5, 0.4, at: 0.06))
         #expect(downward?.axis == .vertical && (downward?.distance ?? 0) < 0)
+    }
+}
+
+@MainActor
+struct PointerPictureTests {
+    /// The pointer picture is drawn with extra detail (several pixels per point), and the
+    /// pointer must fill all of it, not just a corner, or it shows up far too small.
+    @Test func thePointerFillsTheWholePicture() throws {
+        let size = CGSize(width: 20, height: 30)
+        let solid = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            rect.fill()
+            return true
+        }
+        let picture = try #require(PointerStandIn.rasterize(solid, size: size, scale: 3.2))
+        #expect(picture.width == 64 && picture.height == 96)
+        let bitmap = NSBitmapImageRep(cgImage: picture)
+        // Every corner of the bitmap is covered.
+        for (x, y) in [(1, 1), (62, 1), (1, 94), (62, 94), (32, 48)] {
+            #expect((bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.9, "pixel \(x), \(y)")
+        }
     }
 }
