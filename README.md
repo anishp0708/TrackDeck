@@ -1,13 +1,13 @@
 # TrackpadVolume
 
 A small macOS menu bar app that turns the edges of your trackpad into volume and
-brightness sliders, with a mute button in the top-right corner, lets you swipe in the
+brightness sliders, with a play/pause button in the top-right corner, lets you swipe in the
 middle to switch desktop spaces, and lets you scrub through whatever media is playing along
 the bottom edge.
 
 ```
  ┌──────────────────────────────┬────────────┬──────┐
- │                              │ volume bar │ mute │  top 15%
+ │                              │ volume bar │ play │  top 15%
  │                              └────────────┼──────┤
  │         ┌──────────────────────────┐      │ bri- │
  │         │      switch spaces       │      │ ght- │
@@ -23,8 +23,10 @@ the bottom edge.
   trackpad to just before the corner), and slide: right for louder, left for quieter.
 - **Brightness:** hold **Command**, put one finger on the right edge below the corner, and
   slide: up for brighter, down for dimmer.
-- **Mute:** hold **Command** and double-tap the top-right corner to mute or unmute.
-  A single tap does nothing.
+- **Play/Pause:** hold **Command** and double-tap the top-right corner to pause whatever is
+  playing, or play it again if it's paused. A single tap does nothing. The widget shows
+  **Playing** or **Paused** once the app confirms it, "Play/Pause" if that can't be read,
+  and "Nothing playing" (and does nothing) when there's nothing to play.
 - **Switch spaces:** hold **Command** and **Shift**, put one finger near the middle of the
   trackpad, and swipe: left moves to the space on the left, right moves to the space on the
   right. One swipe moves one space; lift and swipe again for another. It only changes which
@@ -42,7 +44,7 @@ the bottom edge.
 
 The areas never overlap. Where your finger first lands decides what it does until you
 lift it: a volume slide can run through the corner to the edge, and a brightness slide can
-run up through the corner to the top, without ever muting. A space swipe can cross any of
+run up through the corner to the top, without ever playing or pausing. A space swipe can cross any of
 the other areas and only switches spaces, and a media scrub can run into the brightness bar
 and up to about a third of the way up the pad and only scrubs.
 
@@ -62,9 +64,14 @@ trackpad works normally.
   (the app reads the trackpad's real size to compare up/down with left/right travel).
 - Whichever slide you start keeps control until you lift your finger, so sliding from one
   area into another never changes the other setting.
-- Mute uses the output's own mute control, so unmuting returns to the same volume. Outputs
-  without one are set to 0% and put back on the next double tap. The corner taps never
-  Command-click whatever is under the pointer (this needs the Accessibility permission).
+- Play/Pause works with whatever macOS shows as "Now Playing" (Spotify, Music, a video in
+  your browser, …), through the same media helper as scrubbing. It never touches the volume.
+  If there's nothing to play it sends nothing, so the Music app never opens by surprise. If
+  the helper isn't available (or refuses), it presses the system Play/Pause key instead,
+  never both. The corner taps never Command-click whatever is under the pointer (this needs
+  the Accessibility permission).
+- Muting with the keyboard still shows in the widget and the menu bar icon, and raising the
+  volume with the gesture unmutes.
 - Switching spaces uses your **Move left a space** and **Move right a space** shortcuts from
   System Settings › Keyboard › Keyboard Shortcuts › Mission Control, whatever keys they're set
   to. If one is turned off, the menu says so (the app never turns it on for you). At the
@@ -92,7 +99,7 @@ trackpad works normally.
 2. Allow the Accessibility permission when asked (see below).
 3. Hold Command, touch the top strip of the trackpad, and slide left or right to change
    the volume. Or touch the right edge and slide up or down to change the brightness. Or
-   double-tap the top-right corner to mute.
+   double-tap the top-right corner to play or pause.
 4. Hold Command and Shift and swipe sideways in the middle of the trackpad to switch spaces.
 5. Hold Command and slide along the bottom edge to scrub through what's playing.
 6. Click the menu bar icon to change sensitivity, turn the gestures off, or quit.
@@ -112,8 +119,9 @@ Unit tests for the gesture logic run with **⌘U**.
 ## Accessibility permission
 
 TrackpadVolume needs the **Accessibility** permission to keep the pointer still while you
-change the volume or brightness or switch spaces, to stop the mute taps from also clicking,
-and to send the space-switching shortcuts. The first time it runs, macOS asks for it; you can also allow it in
+change the volume or brightness or switch spaces, to stop the play/pause taps from also
+clicking, to send the space-switching shortcuts, and to press the Play/Pause key when the
+media helper isn't available. The first time it runs, macOS asks for it; you can also allow it in
 **System Settings › Privacy & Security › Accessibility**. The app's menu shows whether
 the permission is granted. Volume and brightness control themselves work without it.
 
@@ -128,10 +136,11 @@ the permission is granted. Volume and brightness control themselves work without
   [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) by Jonas van den Berg
   and contributors (BSD 3-Clause License), pinned to commit
   `9e9dcbe4f05e322a35e818c256b3e960c3a74f28`. Its source is in `MediaRemoteAdapter/`, with its
-  `LICENSE`; Xcode builds it as a framework that's signed with the app and shipped inside it,
-  licence included. The app runs it with the system's `/usr/bin/perl` (that's how it's allowed
-  to reach macOS's private MediaRemote framework): one background process that reports
-  changes, plus a short one for each jump. It's stopped on quit, sleep, or when the app is
+  `LICENSE`; it's used for scrubbing and Play/Pause. Xcode builds it as a framework that's
+  signed with the app and shipped inside it, licence included. The app runs it with the
+  system's `/usr/bin/perl` (that's how it's allowed to reach macOS's private MediaRemote
+  framework): one background process that reports changes, plus a short one for each jump
+  or play/pause. It's stopped on quit, sleep, or when the app is
   turned off, and a small wrapper stops it even if the app crashes. If it fails, it isn't
   restarted; the menu shows "Media control unavailable" and the other gestures keep working.
   A macOS update could break it.

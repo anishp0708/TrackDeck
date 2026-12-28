@@ -1,7 +1,7 @@
 import Foundation
 
 /// Pure gesture logic: turns touch frames + modifier-key state into volume, brightness,
-/// mute and space-switching actions. No system calls, so it is fully unit-testable.
+/// play/pause and space-switching actions. No system calls, so it is fully unit-testable.
 nonisolated struct GestureEngine {
     /// What a slide controls.
     enum Kind: Equatable, Sendable {
@@ -14,7 +14,7 @@ nonisolated struct GestureEngine {
     /// The areas a finger can land in. They never overlap.
     enum Area: Equatable, Sendable {
         case volumeBar
-        case muteCorner
+        case playPauseCorner
         case brightnessBar
         /// The middle of the pad, for switching spaces with Command + Shift.
         case spaceZone
@@ -58,12 +58,12 @@ nonisolated struct GestureEngine {
         case setTarget(Kind, Double)
         /// The slide ended (caller must release the pointer and land on `final`).
         case ended(Kind, final: Double?)
-        /// A finger landed in the mute corner with Command held: block clicks and keep the
+        /// A finger landed in the play/pause corner with Command held: block clicks and keep the
         /// pointer still until shortly after it lifts.
-        case muteTapBegan
+        case playPauseTapBegan
         /// That finger lifted (or tracking stopped). `toggle` is true only when it completes
         /// a valid double tap, and is reported at most once per double tap.
-        case muteTapEnded(toggle: Bool)
+        case playPauseTapEnded(toggle: Bool)
         /// A finger landed in the space zone with Command + Shift held: hold the pointer.
         case spaceSwipeBegan
         /// Switch one space (at most once per swipe).
@@ -94,8 +94,8 @@ nonisolated struct GestureEngine {
         var passedDeadZone = false
     }
 
-    /// A finger resting in the mute corner, being watched to see if it's a valid tap.
-    private struct MuteTap {
+    /// A finger resting in the play/pause corner, being watched to see if it's a valid tap.
+    private struct CornerTap {
         let deviceID: Int
         let fingerID: Int
         let landedAt: Double
@@ -140,7 +140,7 @@ nonisolated struct GestureEngine {
         let rate: Double
     }
 
-    /// A good first tap in the mute corner, waiting for its second tap.
+    /// A good first tap in the play/pause corner, waiting for its second tap.
     private struct FirstTap {
         let deviceID: Int
         let liftedAt: Double
@@ -168,7 +168,7 @@ nonisolated struct GestureEngine {
     var padHeightToWidth: Double = GestureConstants.defaultPadHeightToWidth
 
     private var active: ActiveGesture?
-    private var muteTap: MuteTap?
+    private var cornerTap: CornerTap?
     private var firstTap: FirstTap?
     private var spaceSwipe: SpaceSwipe?
     private var mediaScrub: MediaScrub?
@@ -187,8 +187,8 @@ nonisolated struct GestureEngine {
     /// What the active slide controls, if any.
     var activeKind: Kind? { active?.kind }
 
-    /// True while a finger that landed in the mute corner is still down.
-    var isTrackingMuteTap: Bool { muteTap != nil }
+    /// True while a finger that landed in the play/pause corner is still down.
+    var isTrackingPlayPauseTap: Bool { cornerTap != nil }
 
     /// True after a good first tap, while a second tap would still count.
     var isWaitingForSecondTap: Bool { firstTap != nil }
@@ -200,7 +200,7 @@ nonisolated struct GestureEngine {
     var isTrackingMediaScrub: Bool { mediaScrub != nil }
 
     /// The pointer must be frozen exactly while a slide, space swipe or media scrub is
-    /// active, and released otherwise. (The mute corner keeps the pointer still through
+    /// active, and released otherwise. (The play/pause corner keeps the pointer still through
     /// PointerLock's click guard instead.)
     var shouldFreezePointer: Bool { active != nil || spaceSwipe != nil || mediaScrub != nil }
 
@@ -211,7 +211,7 @@ nonisolated struct GestureEngine {
     /// can never be in two areas.
     static func area(for point: TouchPoint) -> Area? {
         if point.x >= GestureConstants.rightEdgeMinX {
-            return point.y >= GestureConstants.topStripMinY ? .muteCorner : .brightnessBar
+            return point.y >= GestureConstants.topStripMinY ? .playPauseCorner : .brightnessBar
         }
         if point.x >= GestureConstants.zoneMinX && point.y >= GestureConstants.zoneMinY {
             return .volumeBar
@@ -254,7 +254,7 @@ nonisolated struct GestureEngine {
         switch area(for: point) {
         case .volumeBar: .volume
         case .brightnessBar: .brightness
-        case .muteCorner, .spaceZone, .mediaBar, nil: nil
+        case .playPauseCorner, .spaceZone, .mediaBar, nil: nil
         }
     }
 
@@ -316,8 +316,8 @@ nonisolated struct GestureEngine {
         }
         updateFirstTap(frame, newFingers: newFingers, commandHeld: commandHeld, now: now)
 
-        if muteTap != nil {
-            return processMuteTap(frame, commandHeld: commandHeld, now: now)
+        if cornerTap != nil {
+            return processCornerTap(frame, commandHeld: commandHeld, now: now)
         }
 
         if spaceSwipe != nil {
@@ -378,7 +378,7 @@ nonisolated struct GestureEngine {
             return newTarget == target ? .none : .setTarget(gesture.kind, newTarget / 100)
         }
 
-        // Nothing in progress: check whether a slide or a mute tap should start.
+        // Nothing in progress: check whether a slide or a play/pause tap should start.
         guard commandHeld,
               frame.touches.count == 1,
               let finger = frame.touches.first
@@ -394,13 +394,13 @@ nonisolated struct GestureEngine {
 
         let kind: Kind
         switch area {
-        case .muteCorner:
+        case .playPauseCorner:
             // A tap only counts if Command was already held when the finger landed.
             guard newFingers.contains(key) else { return .none }
             // updateFirstTap has already dropped a first tap that is too old.
-            muteTap = MuteTap(deviceID: frame.deviceID, fingerID: finger.id, landedAt: now,
+            cornerTap = CornerTap(deviceID: frame.deviceID, fingerID: finger.id, landedAt: now,
                               start: finger, isSecondTap: firstTap != nil)
-            return .muteTapBegan
+            return .playPauseTapBegan
         case .spaceZone:
             // Both keys must already be held when the finger lands, with nothing else.
             guard newFingers.contains(key), shiftHeld, !controlOrOptionHeld else { return .none }
@@ -437,13 +437,13 @@ nonisolated struct GestureEngine {
         return .began(kind, start: startPercent.map { $0 / 100 })
     }
 
-    /// Watches the finger in the mute corner until it lifts.
-    private mutating func processMuteTap(_ frame: TouchFrame, commandHeld: Bool, now: Double) -> Action {
-        guard var tap = muteTap, frame.deviceID == tap.deviceID else { return .none }
+    /// Watches the finger in the play/pause corner until it lifts.
+    private mutating func processCornerTap(_ frame: TouchFrame, commandHeld: Bool, now: Double) -> Action {
+        guard var tap = cornerTap, frame.deviceID == tap.deviceID else { return .none }
         lastFrameTime = now
 
         let finger = frame.touches.first { $0.id == tap.fingerID }
-        let tooLong = now - tap.landedAt > GestureConstants.muteTapMaxDuration
+        let tooLong = now - tap.landedAt > GestureConstants.playPauseTapMaxDuration
 
         // Any broken rule spoils the tap for good, even if things look fine again later.
         if !commandHeld || frame.touches.count > 1 || tooLong {
@@ -451,30 +451,30 @@ nonisolated struct GestureEngine {
         }
         if let finger {
             let moved = hypot(finger.x - tap.start.x, finger.y - tap.start.y)
-            if moved >= GestureConstants.muteTapMaxMovement {
+            if moved >= GestureConstants.playPauseTapMaxMovement {
                 tap.stillValid = false
             }
         }
 
         guard finger == nil else {
-            muteTap = tap
+            cornerTap = tap
             return .none
         }
 
         // The finger lifted.
-        muteTap = nil
+        cornerTap = nil
         guard tap.stillValid else {
             // A broken tap resets the count.
             firstTap = nil
-            return .muteTapEnded(toggle: false)
+            return .playPauseTapEnded(toggle: false)
         }
         if tap.isSecondTap {
             // Second good tap: toggle once, then count from zero again.
             firstTap = nil
-            return .muteTapEnded(toggle: true)
+            return .playPauseTapEnded(toggle: true)
         }
         firstTap = FirstTap(deviceID: tap.deviceID, liftedAt: now)
-        return .muteTapEnded(toggle: false)
+        return .playPauseTapEnded(toggle: false)
     }
 
     /// Resets the double-tap count when the gap is too long, Command is released, or any
@@ -482,7 +482,7 @@ nonisolated struct GestureEngine {
     private mutating func updateFirstTap(_ frame: TouchFrame, newFingers: Set<FingerKey>,
                                          commandHeld: Bool, now: Double) {
         guard let first = firstTap else { return }
-        if !commandHeld || now - first.liftedAt > GestureConstants.muteDoubleTapWindow {
+        if !commandHeld || now - first.liftedAt > GestureConstants.playPauseDoubleTapWindow {
             firstTap = nil
             return
         }
@@ -491,7 +491,7 @@ nonisolated struct GestureEngine {
         let isSecondTapLanding = frame.deviceID == first.deviceID
             && frame.touches.count == 1
             && newFingers.count == 1
-            && Self.area(for: frame.touches[0]) == .muteCorner
+            && Self.area(for: frame.touches[0]) == .playPauseCorner
         if !isSecondTapLanding {
             firstTap = nil
         }
@@ -665,7 +665,7 @@ nonisolated struct GestureEngine {
             carriedMedia = nil
         }
         if let first = firstTap,
-           !commandHeld || now - first.liftedAt > GestureConstants.muteDoubleTapWindow {
+           !commandHeld || now - first.liftedAt > GestureConstants.playPauseDoubleTapWindow {
             firstTap = nil
         }
         let stale = now - lastFrameTime > GestureConstants.frameTimeout
@@ -680,12 +680,12 @@ nonisolated struct GestureEngine {
             }
             return .none
         }
-        if muteTap != nil {
+        if cornerTap != nil {
             if stale {
-                muteTap = nil
-                return .muteTapEnded(toggle: false)
+                cornerTap = nil
+                return .playPauseTapEnded(toggle: false)
             }
-            if !commandHeld { muteTap?.stillValid = false }
+            if !commandHeld { cornerTap?.stillValid = false }
             return .none
         }
         guard active != nil else { return .none }
@@ -708,9 +708,9 @@ nonisolated struct GestureEngine {
             spaceSwipe = nil
             return .spaceSwipeEnded
         }
-        if muteTap != nil {
-            muteTap = nil
-            return .muteTapEnded(toggle: false)
+        if cornerTap != nil {
+            cornerTap = nil
+            return .playPauseTapEnded(toggle: false)
         }
         return active == nil ? .none : endGesture(keepTargetForNextSlide: false)
     }

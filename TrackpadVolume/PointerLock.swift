@@ -14,7 +14,7 @@ import Synchronization
 /// 2. If macOS has already moved the pointer before the tap sees the event, the tap puts it
 ///    straight back with CGWarpMouseCursorPosition (with the post-warp suppression delay at 0,
 ///    so the pointer doesn't lag afterwards).
-/// 3. While a finger is in the mute corner (the "click guard"), the tap also swallows the left
+/// 3. While a finger is in the play/pause corner (the "click guard"), the tap also swallows the left
 ///    mouse down that tap to click would send, plus its matching up, and holds the pointer
 ///    still without hiding it.
 /// The tap is disabled whenever none of this is needed, so the pointer, clicks and scrolling
@@ -37,7 +37,7 @@ nonisolated final class PointerLock: @unchecked Sendable {
         var lastTouchFrame: TimeInterval = 0
         /// True while we have hidden the pointer (each hide must be matched by one show).
         var cursorHidden = false
-        /// Set while clicks are blocked for a mute-corner tap.
+        /// Set while clicks are blocked for a play/pause-corner tap.
         var clickGuard: ClickGuard?
         /// Uptime when a left mouse down was swallowed, until its up arrives. Its up is
         /// always swallowed too, so apps never see half a click.
@@ -47,7 +47,7 @@ nonisolated final class PointerLock: @unchecked Sendable {
         var needsTap: Bool { frozen || clickGuard != nil || swallowedDownAt != nil }
     }
 
-    /// Clicks are blocked from when a finger lands in the mute corner until shortly after
+    /// Clicks are blocked from when a finger lands in the play/pause corner until shortly after
     /// it lifts.
     private struct ClickGuard {
         /// Where the pointer is held while the guard is on.
@@ -223,9 +223,9 @@ nonisolated final class PointerLock: @unchecked Sendable {
         }
     }
 
-    // MARK: - Click guard for the mute corner (main thread)
+    // MARK: - Click guard for the play/pause corner (main thread)
 
-    /// A finger landed in the mute corner with Command held: block clicks and keep the
+    /// A finger landed in the play/pause corner with Command held: block clicks and keep the
     /// pointer still (visible) until `endClickGuard()` plus a short delay.
     func beginClickGuard() {
         let point = CGEvent(source: nil)?.location ?? .zero

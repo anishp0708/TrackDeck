@@ -31,6 +31,12 @@ final class MediaController {
     @ObservationIgnored private(set) var nowPlaying: NowPlaying?
     /// Called on the main thread when a different track (or nothing) starts playing.
     @ObservationIgnored var onTrackChange: ((String?) -> Void)?
+    /// Called on the main thread with what the play/pause pill should show.
+    @ObservationIgnored var onPlayPauseResult: ((PlayPauseResult) -> Void)?
+
+    @ObservationIgnored private var playPause = PlayPauseToggle()
+    /// Increases with every toggle sent, so a late reply from an old one is ignored.
+    @ObservationIgnored private var playPauseToken = 0
 
     @ObservationIgnored private let runner = AdapterRunner()
     /// Increases on every start and stop, so reports from an old stream are ignored.
@@ -66,6 +72,7 @@ final class MediaController {
         generation += 1
         status = .stopped
         runner.stopStream()
+        playPause.clear()
         forgetNowPlaying()
     }
 
@@ -74,6 +81,7 @@ final class MediaController {
     func stopForQuit() {
         generation += 1
         if status == .running { status = .stopped }
+        playPause.clear()
         runner.stopAllForQuit()
     }
 
@@ -106,6 +114,54 @@ final class MediaController {
         return true
     }
 
+    // MARK: - Play/pause
+
+    /// Toggles play/pause for one double tap. The helper command and the media key run in
+    /// the background; the result arrives through `onPlayPauseResult`.
+    func togglePlayPause() {
+        perform(playPause.doubleTap(helperRunning: status == .running, nowPlaying: nowPlaying))
+    }
+
+    private static var uptime: Double { ProcessInfo.processInfo.systemUptime }
+
+    private func perform(_ effects: [PlayPauseToggle.Effect]) {
+        for effect in effects {
+            switch effect {
+            case .sendToHelper:
+                playPauseToken += 1
+                let token = playPauseToken
+                guard let paths = AdapterPaths.inApp() else {
+                    helperFinished(.notSent, token: token)
+                    continue
+                }
+                runner.send(command: PlayPauseToggle.toggleCommand, paths: paths) { [weak self] outcome in
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated { self?.helperFinished(outcome, token: token) }
+                    }
+                }
+            case .pressMediaKey:
+                DispatchQueue.global(qos: .userInitiated).async {
+                    _ = MediaKey.pressPlayPause()
+                }
+            case .show(let result):
+                onPlayPauseResult?(result)
+            }
+        }
+    }
+
+    private func helperFinished(_ outcome: HelperCommandOutcome, token: Int) {
+        guard token == playPauseToken else { return }
+        perform(playPause.helperFinished(outcome, now: Self.uptime))
+        // Stop waiting for the new state once the confirm window has passed.
+        DispatchQueue.main.asyncAfter(deadline: .now() + GestureConstants.playPauseConfirmWindow + 0.02) {
+            [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.perform(self.playPause.tick(now: Self.uptime))
+            }
+        }
+    }
+
     // MARK: - Reports from the stream
 
     private func received(_ line: NowPlaying.StreamLine, generation: Int) {
@@ -115,6 +171,8 @@ final class MediaController {
         if playing?.trackID != oldTrack {
             onTrackChange?(playing?.trackID)
         }
+        // A play/pause toggle waiting for its result.
+        perform(playPause.reported(playing))
     }
 
     /// The stream stopped by itself. Never restarted (the adapter's instructions say not to
@@ -123,6 +181,7 @@ final class MediaController {
         guard generation == self.generation, status == .running else { return }
         print("TrackpadVolume: the media adapter stopped (exit code \(code)); media control is off")
         status = .unavailable
+        playPause.clear()
         forgetNowPlaying()
     }
 
@@ -157,18 +216,18 @@ nonisolated struct AdapterPaths: Sendable {
 }
 
 /// Runs the adapter processes on background queues. The stream is started and stopped on
-/// one serial queue (so a stop can never overtake its start); jumps run one at a time on
-/// another.
+/// one serial queue (so a stop can never overtake its start); short commands (jumps and
+/// play/pause) run one at a time on another.
 nonisolated final class AdapterRunner: @unchecked Sendable {
     private let streamQueue = DispatchQueue(label: "com.anishp.TrackpadVolume.media.stream")
-    private let seekQueue = DispatchQueue(label: "com.anishp.TrackpadVolume.media.seek")
+    private let commandQueue = DispatchQueue(label: "com.anishp.TrackpadVolume.media.command")
     /// Guards the two process references and `quitting`.
     private let lock = NSLock()
     private var stream: Process?
     /// The app's end of a pipe into the stream's wrapper. Closing it (or the app ending in
     /// any way, even a crash) makes the wrapper stop perl.
     private var lifeline: FileHandle?
-    private var seekProcess: Process?
+    private var commandProcess: Process?
     private var quitting = false
 
     /// Runs the adapter (its arguments) in the background and waits for it. Stops it when
@@ -250,8 +309,8 @@ nonisolated final class AdapterRunner: @unchecked Sendable {
     /// Stops the stream and any jump right away (waits at most a fraction of a second).
     func stopAllForQuit() {
         lock.withLock { quitting = true }
-        if let seek = lock.withLock({ seekProcess }), seek.isRunning {
-            kill(seek.processIdentifier, SIGKILL)
+        if let command = lock.withLock({ commandProcess }), command.isRunning {
+            kill(command.processIdentifier, SIGKILL)
         }
         // Waits for a start that may be under way, so its process is stopped too.
         streamQueue.sync {
@@ -285,14 +344,27 @@ nonisolated final class AdapterRunner: @unchecked Sendable {
         }
     }
 
-    /// Jumps to a position (microseconds). Jumps run one after another; each is stopped if
-    /// it takes too long.
+    /// Jumps to a position (microseconds).
     func seek(micros: Int64, paths: AdapterPaths) {
-        seekQueue.async { [self] in
+        runCommand(["seek", String(micros)], name: "jump", paths: paths, completion: nil)
+    }
+
+    /// Sends a MediaRemote command (for example 2, toggle play/pause) to the now playing app.
+    func send(command: Int, paths: AdapterPaths,
+              completion: @escaping @Sendable (HelperCommandOutcome) -> Void) {
+        runCommand(["send", String(command)], name: "play/pause", paths: paths, completion: completion)
+    }
+
+    /// Runs one short adapter command. Commands run one after another; each is stopped if it
+    /// takes too long. `completion` (on a background queue) says whether it was sent: the
+    /// adapter only exits with an error when it sent nothing.
+    private func runCommand(_ command: [String], name: String, paths: AdapterPaths,
+                            completion: (@Sendable (HelperCommandOutcome) -> Void)?) {
+        commandQueue.async { [self] in
             guard !lock.withLock({ quitting }) else { return }
             let process = Process()
             process.executableURL = AdapterPaths.perl
-            process.arguments = paths.arguments(["seek", String(micros)])
+            process.arguments = paths.arguments(command)
             process.currentDirectoryURL = URL(fileURLWithPath: "/")
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
@@ -302,18 +374,25 @@ nonisolated final class AdapterRunner: @unchecked Sendable {
             do {
                 try process.run()
             } catch {
-                print("TrackpadVolume: couldn't start a media jump: \(error)")
+                print("TrackpadVolume: couldn't start a media \(name): \(error)")
+                completion?(.notSent)
                 return
             }
-            lock.withLock { seekProcess = process }
-            if finished.wait(timeout: .now() + GestureConstants.mediaSeekTimeout) == .timedOut {
-                print("TrackpadVolume: a media jump took too long and was stopped")
+            lock.withLock { commandProcess = process }
+            let outcome: HelperCommandOutcome
+            if finished.wait(timeout: .now() + GestureConstants.mediaCommandTimeout) == .timedOut {
+                print("TrackpadVolume: a media \(name) took too long and was stopped")
                 kill(process.processIdentifier, SIGKILL)
                 _ = finished.wait(timeout: .now() + 1)
+                outcome = .unknown
             } else if process.terminationStatus != 0 {
-                print("TrackpadVolume: a media jump failed (exit code \(process.terminationStatus))")
+                print("TrackpadVolume: a media \(name) failed (exit code \(process.terminationStatus))")
+                outcome = .notSent
+            } else {
+                outcome = .sent
             }
-            lock.withLock { seekProcess = nil }
+            lock.withLock { commandProcess = nil }
+            completion?(outcome)
         }
     }
 }

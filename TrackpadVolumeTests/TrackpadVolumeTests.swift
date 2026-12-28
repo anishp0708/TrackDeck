@@ -376,7 +376,7 @@ struct GestureEngineTests {
                 == .began(.brightness, start: 0.3))
         #expect(engine.activeKind == .brightness)
 
-        // Just outside the bar (too far left, or up in the mute corner) doesn't start a slide.
+        // Just outside the bar (too far left, or up in the play/pause corner) doesn't start a slide.
         for (x, y) in [(0.88, 0.4), (0.89, 0.1), (0.95, 0.9)] {
             var outside = GestureEngine()
             #expect(feedBoth(&outside, frame(finger(x, y))) != .began(.brightness, start: 0.5))
@@ -475,8 +475,8 @@ struct GestureEngineTests {
             switch action {
             case .began(let kind, _), .setTarget(let kind, _), .ended(let kind, _):
                 #expect(kind == .brightness)
-            case .muteTapBegan, .muteTapEnded:
-                Issue.record("a brightness slide must never trigger mute")
+            case .playPauseTapBegan, .playPauseTapEnded:
+                Issue.record("a brightness slide must never trigger play/pause")
             case .spaceSwipeBegan, .switchSpace, .spaceSwipeEnded:
                 Issue.record("a brightness slide must never switch spaces")
             case .mediaScrubBegan, .mediaScrubMoved, .mediaScrubEnded:
@@ -569,7 +569,7 @@ struct GestureEngineTests {
                 let point = finger(Double(xi) / 200, Double(yi) / 200)
                 let memberships = [
                     GestureEngine.isInStartZone(point),
-                    GestureEngine.area(for: point) == .muteCorner,
+                    GestureEngine.area(for: point) == .playPauseCorner,
                     GestureEngine.isInBrightnessStartZone(point),
                     GestureEngine.isInSpaceZone(point),
                     GestureEngine.isInMediaStartZone(point),
@@ -585,9 +585,9 @@ struct GestureEngineTests {
             (0.4999, 0.95, nil),            // just left of it
             (0.8999, 0.85, .volumeBar),     // right up against the corner
             (0.75, 0.8499, nil),            // just below the volume bar
-            (0.90, 0.85, .muteCorner),      // the corner's bottom-left point
-            (0.90, 1.0, .muteCorner),
-            (1.0, 0.85, .muteCorner),
+            (0.90, 0.85, .playPauseCorner),      // the corner's bottom-left point
+            (0.90, 1.0, .playPauseCorner),
+            (1.0, 0.85, .playPauseCorner),
             (0.90, 0.8499, .brightnessBar), // just below the corner
             (1.0, 0.0, .brightnessBar),
             (0.95, 0.0, .brightnessBar),
@@ -599,18 +599,18 @@ struct GestureEngineTests {
 
         // And the engine starts the matching thing for a finger landing on each border.
         var corner = GestureEngine()
-        #expect(feedBoth(&corner, frame(finger(0.90, 0.85))) == .muteTapBegan)
+        #expect(feedBoth(&corner, frame(finger(0.90, 0.85))) == .playPauseTapBegan)
         var bright = GestureEngine()
         #expect(feedBoth(&bright, frame(finger(0.90, 0.8499))) == .began(.brightness, start: 0.5))
         var vol = GestureEngine()
         #expect(feedBoth(&vol, frame(finger(0.8999, 0.85))) == .began(.volume, start: 0.5))
     }
 
-    /// True if any action is a mute action.
-    private func containsMute(_ actions: [GestureEngine.Action]) -> Bool {
+    /// True if any action is a play/pause corner action.
+    private func containsPlayPause(_ actions: [GestureEngine.Action]) -> Bool {
         actions.contains { action in
             switch action {
-            case .muteTapBegan, .muteTapEnded: true
+            case .playPauseTapBegan, .playPauseTapEnded: true
             default: false
             }
         }
@@ -628,7 +628,7 @@ struct GestureEngineTests {
         #expect(actions.last == .setTarget(.volume, 0.6))
         let end = feedBoth(&engine, frame())
         #expect(end == .ended(.volume, final: 0.6))
-        #expect(!containsMute(actions + [end]))
+        #expect(!containsPlayPause(actions + [end]))
     }
 
     @Test func brightnessSlideRunsThroughTheCornerAndStaysBrightness() {
@@ -644,7 +644,7 @@ struct GestureEngineTests {
         #expect(actions.last == .setTarget(.brightness, 0.6))
         let end = feedBoth(&engine, frame())
         #expect(end == .ended(.brightness, final: 0.6))
-        #expect(!containsMute(actions + [end]))
+        #expect(!containsPlayPause(actions + [end]))
     }
 
     @Test func cornerSlidingIntoVolumeBarDoesNothing() {
@@ -654,11 +654,11 @@ struct GestureEngineTests {
             engine.process(TouchFrame(deviceID: 1, touches: touches), commandHeld: true, now: time,
                            currentVolume: noRead, currentBrightness: noRead)
         }
-        #expect(step(finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        #expect(step(finger(0.95, 0.95), at: 0) == .playPauseTapBegan)
         #expect(step(finger(0.85, 0.95), at: 0.05) == .none)
         #expect(step(finger(0.6, 0.95), at: 0.1) == .none)
         #expect(!engine.isActive)
-        #expect(step(at: 0.15) == .muteTapEnded(toggle: false))
+        #expect(step(at: 0.15) == .playPauseTapEnded(toggle: false))
     }
 
     @Test func cornerSlidingIntoBrightnessBarDoesNothing() {
@@ -668,16 +668,16 @@ struct GestureEngineTests {
             engine.process(TouchFrame(deviceID: 1, touches: touches), commandHeld: true, now: time,
                            currentVolume: noRead, currentBrightness: noRead)
         }
-        #expect(step(finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        #expect(step(finger(0.95, 0.95), at: 0) == .playPauseTapBegan)
         #expect(step(finger(0.95, 0.6), at: 0.05) == .none)
         #expect(step(finger(0.95, 0.3), at: 0.1) == .none)
         #expect(!engine.isActive)
-        #expect(step(at: 0.15) == .muteTapEnded(toggle: false))
+        #expect(step(at: 0.15) == .playPauseTapEnded(toggle: false))
     }
 
-    // MARK: Mute double tap
+    // MARK: Play/pause double tap
 
-    /// Feeds a timed frame for the mute-tap tests.
+    /// Feeds a timed frame for the play/pause-tap tests.
     private func tap(_ engine: inout GestureEngine, _ touches: TouchPoint..., at time: Double,
                      command: Bool = true) -> GestureEngine.Action {
         engine.process(TouchFrame(deviceID: 1, touches: touches), commandHeld: command, now: time,
@@ -686,8 +686,8 @@ struct GestureEngineTests {
 
     /// A good first tap: lands at `time`, lifts 0.1 s later.
     private func goodFirstTap(_ engine: inout GestureEngine, at time: Double = 0, id: Int = 1) {
-        #expect(tap(&engine, finger(0.95, 0.95, id: id), at: time) == .muteTapBegan)
-        #expect(tap(&engine, at: time + 0.1) == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, finger(0.95, 0.95, id: id), at: time) == .playPauseTapBegan)
+        #expect(tap(&engine, at: time + 0.1) == .playPauseTapEnded(toggle: false))
         #expect(engine.isWaitingForSecondTap)
     }
 
@@ -699,41 +699,41 @@ struct GestureEngineTests {
         #expect(!engine.isWaitingForSecondTap)
     }
 
-    @Test func twoGoodTapsToggleMuteOnceOnSecondLift() {
+    @Test func twoGoodTapsTogglePlayPauseOnceOnSecondLift() {
         var engine = GestureEngine()
         goodFirstTap(&engine)
-        #expect(tap(&engine, finger(0.96, 0.955, id: 2), at: 0.3) == .muteTapBegan)
+        #expect(tap(&engine, finger(0.96, 0.955, id: 2), at: 0.3) == .playPauseTapBegan)
         #expect(!engine.shouldFreezePointer)   // the corner uses the click guard instead
         // A small wobble is fine.
         #expect(tap(&engine, finger(0.955, 0.95, id: 2), at: 0.35) == .none)
-        #expect(tap(&engine, at: 0.4) == .muteTapEnded(toggle: true))
+        #expect(tap(&engine, at: 0.4) == .playPauseTapEnded(toggle: true))
         // Never again for the same double tap.
         #expect(tap(&engine, at: 0.41) == .none)
         #expect(engine.tick(now: 0.45, commandHeld: true) == .none)
         #expect(engine.reset() == .none)
-        #expect(!engine.isTrackingMuteTap && !engine.isWaitingForSecondTap)
+        #expect(!engine.isTrackingPlayPauseTap && !engine.isWaitingForSecondTap)
     }
 
     @Test func tapsTooFarApartDoNothing() {
         var engine = GestureEngine()
         goodFirstTap(&engine)                       // lifts at 0.1
         // Lands 0.45 s after the first lift: it's a new first tap, not a second one.
-        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.55) == .muteTapBegan)
-        #expect(tap(&engine, at: 0.65) == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.55) == .playPauseTapBegan)
+        #expect(tap(&engine, at: 0.65) == .playPauseTapEnded(toggle: false))
         #expect(engine.isWaitingForSecondTap)
     }
 
     @Test func threeQuickTapsToggleOnce() {
         var engine = GestureEngine()
         goodFirstTap(&engine, at: 0, id: 1)
-        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
-        #expect(tap(&engine, at: 0.3) == .muteTapEnded(toggle: true))
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .playPauseTapBegan)
+        #expect(tap(&engine, at: 0.3) == .playPauseTapEnded(toggle: true))
         // The third tap starts counting from zero.
-        #expect(tap(&engine, finger(0.95, 0.95, id: 3), at: 0.4) == .muteTapBegan)
-        #expect(tap(&engine, at: 0.5) == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, finger(0.95, 0.95, id: 3), at: 0.4) == .playPauseTapBegan)
+        #expect(tap(&engine, at: 0.5) == .playPauseTapEnded(toggle: false))
         // A fourth makes a new pair.
-        #expect(tap(&engine, finger(0.95, 0.95, id: 4), at: 0.6) == .muteTapBegan)
-        #expect(tap(&engine, at: 0.7) == .muteTapEnded(toggle: true))
+        #expect(tap(&engine, finger(0.95, 0.95, id: 4), at: 0.6) == .playPauseTapBegan)
+        #expect(tap(&engine, at: 0.7) == .playPauseTapEnded(toggle: true))
     }
 
     @Test func commandReleasedBetweenTapsResetsCount() {
@@ -741,15 +741,15 @@ struct GestureEngineTests {
         goodFirstTap(&engine)
         #expect(tap(&engine, at: 0.15, command: false) == .none)
         #expect(!engine.isWaitingForSecondTap)
-        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.25) == .muteTapBegan)
-        #expect(tap(&engine, at: 0.35) == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.25) == .playPauseTapBegan)
+        #expect(tap(&engine, at: 0.35) == .playPauseTapEnded(toggle: false))
 
         // Released and pressed again between frames: the watchdog's tick catches it.
         var ticked = GestureEngine()
         goodFirstTap(&ticked)
         #expect(ticked.tick(now: 0.15, commandHeld: false) == .none)
-        #expect(tap(&ticked, finger(0.95, 0.95, id: 2), at: 0.25) == .muteTapBegan)
-        #expect(tap(&ticked, at: 0.35) == .muteTapEnded(toggle: false))
+        #expect(tap(&ticked, finger(0.95, 0.95, id: 2), at: 0.25) == .playPauseTapBegan)
+        #expect(tap(&ticked, at: 0.35) == .playPauseTapEnded(toggle: false))
     }
 
     @Test func touchElsewhereBetweenTapsResetsCount() {
@@ -759,50 +759,50 @@ struct GestureEngineTests {
         #expect(tap(&engine, finger(0.4, 0.4, id: 5), at: 0.15) == .none)
         #expect(tap(&engine, at: 0.2) == .none)
         #expect(!engine.isWaitingForSecondTap)
-        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.25) == .muteTapBegan)
-        #expect(tap(&engine, at: 0.35) == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.25) == .playPauseTapBegan)
+        #expect(tap(&engine, at: 0.35) == .playPauseTapEnded(toggle: false))
     }
 
     @Test func tapHeldTooLongDoesNothing() {
         // Second tap held too long.
         var engine = GestureEngine()
         goodFirstTap(&engine)
-        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .playPauseTapBegan)
         #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.45) == .none)
-        #expect(tap(&engine, at: 0.55) == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, at: 0.55) == .playPauseTapEnded(toggle: false))
 
         // First tap held too long: the second can't complete a double tap.
         var first = GestureEngine()
-        #expect(tap(&first, finger(0.95, 0.95), at: 0) == .muteTapBegan)
-        #expect(tap(&first, at: 0.35) == .muteTapEnded(toggle: false))
-        #expect(tap(&first, finger(0.95, 0.95, id: 2), at: 0.45) == .muteTapBegan)
-        #expect(tap(&first, at: 0.5) == .muteTapEnded(toggle: false))
+        #expect(tap(&first, finger(0.95, 0.95), at: 0) == .playPauseTapBegan)
+        #expect(tap(&first, at: 0.35) == .playPauseTapEnded(toggle: false))
+        #expect(tap(&first, finger(0.95, 0.95, id: 2), at: 0.45) == .playPauseTapBegan)
+        #expect(tap(&first, at: 0.5) == .playPauseTapEnded(toggle: false))
     }
 
     @Test func tapThatMovesTooFarDoesNothing() {
         var engine = GestureEngine()
         goodFirstTap(&engine)
-        #expect(tap(&engine, finger(0.95, 0.92, id: 2), at: 0.2) == .muteTapBegan)
+        #expect(tap(&engine, finger(0.95, 0.92, id: 2), at: 0.2) == .playPauseTapBegan)
         #expect(tap(&engine, finger(0.95, 0.96, id: 2), at: 0.25) == .none)  // moved 0.04
         // Coming back doesn't make it valid again.
         #expect(tap(&engine, finger(0.95, 0.92, id: 2), at: 0.3) == .none)
-        #expect(tap(&engine, at: 0.35) == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, at: 0.35) == .playPauseTapEnded(toggle: false))
     }
 
     @Test func tapWithTwoFingersDoesNothing() {
         // A second finger during the second tap spoils it, even if it lifts first.
         var engine = GestureEngine()
         goodFirstTap(&engine)
-        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .playPauseTapBegan)
         #expect(tap(&engine, finger(0.95, 0.95, id: 2), finger(0.3, 0.3, id: 3), at: 0.25) == .none)
         #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.28) == .none)
-        #expect(tap(&engine, at: 0.3) == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, at: 0.3) == .playPauseTapEnded(toggle: false))
 
         // Two fingers landing together never start a tap.
         var both = GestureEngine()
         #expect(tap(&both, finger(0.95, 0.95), finger(0.3, 0.3, id: 2), at: 0) == .none)
         #expect(tap(&both, at: 0.1) == .none)
-        #expect(!both.isTrackingMuteTap)
+        #expect(!both.isTrackingPlayPauseTap)
     }
 
     @Test func tapWithoutCommandDoesNothing() {
@@ -811,30 +811,30 @@ struct GestureEngineTests {
         #expect(tap(&engine, finger(0.95, 0.95), at: 0, command: false) == .none)
         #expect(tap(&engine, finger(0.95, 0.95), at: 0.05) == .none)
         #expect(tap(&engine, at: 0.1) == .none)
-        #expect(!engine.isTrackingMuteTap)
+        #expect(!engine.isTrackingPlayPauseTap)
 
         // Command released during the second tap: no toggle.
         var released = GestureEngine()
         goodFirstTap(&released)
-        #expect(tap(&released, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
+        #expect(tap(&released, finger(0.95, 0.95, id: 2), at: 0.2) == .playPauseTapBegan)
         #expect(tap(&released, finger(0.95, 0.95, id: 2), at: 0.25, command: false) == .none)
-        #expect(tap(&released, at: 0.3) == .muteTapEnded(toggle: false))
+        #expect(tap(&released, at: 0.3) == .playPauseTapEnded(toggle: false))
     }
 
     @Test func tapIsDroppedIfTouchDataStops() {
         var engine = GestureEngine()
         goodFirstTap(&engine)
-        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .playPauseTapBegan)
         #expect(engine.tick(now: 0.4, commandHeld: true) == .none)
-        #expect(engine.tick(now: 0.6, commandHeld: true) == .muteTapEnded(toggle: false))
+        #expect(engine.tick(now: 0.6, commandHeld: true) == .playPauseTapEnded(toggle: false))
         #expect(tap(&engine, at: 0.65) == .none)
     }
 
     @Test func resetDuringTapNeverToggles() {
         var engine = GestureEngine()
         goodFirstTap(&engine)
-        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
-        #expect(engine.reset() == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .playPauseTapBegan)
+        #expect(engine.reset() == .playPauseTapEnded(toggle: false))
         #expect(tap(&engine, at: 0.25) == .none)
         #expect(!engine.isWaitingForSecondTap)
     }
@@ -986,7 +986,7 @@ struct GestureEngineTests {
     @Test func swipeCrossingOtherAreasOnlySwitchesSpaces() {
         var engine = GestureEngine()
         var actions = [swipe(&engine, finger(0.7, 0.7))]
-        // Right, then on through the volume bar, the mute corner and the brightness bar.
+        // Right, then on through the volume bar, the play/pause corner and the brightness bar.
         for point in [finger(0.75, 0.7), finger(0.85, 0.72), finger(0.8, 0.95), finger(0.95, 0.95),
                       finger(0.95, 0.5), finger(0.97, 0.2)] {
             actions.append(swipe(&engine, point))
@@ -1335,7 +1335,7 @@ struct MediaScrubTests {
                     #expect(!GestureEngine.isInStartZone(point))
                     #expect(!GestureEngine.isInBrightnessStartZone(point))
                     #expect(!GestureEngine.isInSpaceZone(point))
-                    #expect(GestureEngine.area(for: point) != .muteCorner)
+                    #expect(GestureEngine.area(for: point) != .playPauseCorner)
                 }
             }
         }
@@ -1750,5 +1750,168 @@ struct NowPlayingTests {
         #expect(splitter.append(Data("{\"a\":1}\n{\"b\"".utf8)) == [Data("{\"a\":1}".utf8)])
         #expect(splitter.append(Data(":2}\n\n".utf8)) == [Data("{\"b\":2}".utf8)])
         #expect(splitter.append(Data("x".utf8)) == [])
+    }
+}
+
+// MARK: - Play/pause
+
+struct PlayPauseToggleTests {
+    private let playing = NowPlaying(bundleIdentifier: "com.spotify.client", title: "Song", duration: 200,
+                                     elapsed: 10, timestamp: 0, playbackRate: 1, playing: true)
+    private var paused: NowPlaying {
+        var copy = playing
+        copy.playing = false
+        return copy
+    }
+
+    /// Counts how often something is sent (helper command or media key).
+    private func sends(_ effects: [PlayPauseToggle.Effect]) -> Int {
+        effects.filter { $0 == .sendToHelper || $0 == .pressMediaKey }.count
+    }
+
+    @Test func pausesWhatIsPlayingAndShowsWhatHappened() {
+        var toggle = PlayPauseToggle()
+        #expect(toggle.doubleTap(helperRunning: true, nowPlaying: playing) == [.sendToHelper])
+        #expect(toggle.isWaiting)
+        #expect(toggle.helperFinished(.sent, now: 1) == [])
+        // An unrelated report (still playing) doesn't count as the result.
+        #expect(toggle.reported(playing) == [])
+        #expect(toggle.reported(paused) == [.show(.paused)])
+        #expect(!toggle.isWaiting)
+    }
+
+    @Test func playsWhatIsPaused() {
+        var toggle = PlayPauseToggle()
+        #expect(toggle.doubleTap(helperRunning: true, nowPlaying: paused) == [.sendToHelper])
+        #expect(toggle.helperFinished(.sent, now: 1) == [])
+        #expect(toggle.reported(playing) == [.show(.playing)])
+    }
+
+    @Test func oneToggleForEachDoubleTap() {
+        var engine = GestureEngine()
+        var toggle = PlayPauseToggle()
+        var sent = 0
+        func step(_ touches: TouchPoint..., at time: Double) {
+            let action = engine.process(TouchFrame(deviceID: 1, touches: touches), commandHeld: true,
+                                        now: time, currentVolume: {
+                                            Issue.record("the corner must never read or change the volume")
+                                            return 0.5
+                                        })
+            if action == .playPauseTapEnded(toggle: true) {
+                sent += sends(toggle.doubleTap(helperRunning: true, nowPlaying: playing))
+            }
+        }
+        // First double tap.
+        step(TouchPoint(id: 1, x: 0.95, y: 0.95), at: 0)
+        step(at: 0.1)
+        step(TouchPoint(id: 2, x: 0.95, y: 0.95), at: 0.2)
+        step(at: 0.3)
+        #expect(sent == 1)
+        _ = toggle.helperFinished(.sent, now: 0.4)
+        _ = toggle.reported(paused)
+        // A third quick tap is only the first of the next double tap.
+        step(TouchPoint(id: 3, x: 0.95, y: 0.95), at: 0.4)
+        step(at: 0.5)
+        #expect(sent == 1)
+        // Its second tap toggles again, once.
+        step(TouchPoint(id: 4, x: 0.95, y: 0.95), at: 0.6)
+        step(at: 0.7)
+        #expect(sent == 2)
+    }
+
+    @Test func singleTapSendsNothing() {
+        var engine = GestureEngine()
+        var actions: [GestureEngine.Action] = []
+        actions.append(engine.process(TouchFrame(deviceID: 1, touches: [TouchPoint(id: 1, x: 0.95, y: 0.95)]),
+                                      commandHeld: true, now: 0, currentVolume: { 0.5 }))
+        actions.append(engine.process(TouchFrame(deviceID: 1, touches: []), commandHeld: true, now: 0.1,
+                                      currentVolume: { 0.5 }))
+        // Long after the double-tap window.
+        _ = engine.tick(now: 2, commandHeld: true)
+        #expect(actions == [.playPauseTapBegan, .playPauseTapEnded(toggle: false)])
+        #expect(!engine.isWaitingForSecondTap)
+    }
+
+    @Test func nothingPlayingSendsNothing() {
+        var toggle = PlayPauseToggle()
+        let effects = toggle.doubleTap(helperRunning: true, nowPlaying: nil)
+        #expect(effects == [.show(.nothingPlaying)])
+        #expect(sends(effects) == 0)
+        #expect(!toggle.isWaiting)
+    }
+
+    @Test func mediaKeyOnlyWhenTheHelperIsUnavailable() {
+        // Helper not running: the media key, and the result can't be read.
+        var noHelper = PlayPauseToggle()
+        #expect(noHelper.doubleTap(helperRunning: false, nowPlaying: nil) == [.pressMediaKey, .show(.unknown)])
+        #expect(!noHelper.isWaiting)
+
+        // Helper running: never the media key while the helper works.
+        var withHelper = PlayPauseToggle()
+        var effects = withHelper.doubleTap(helperRunning: true, nowPlaying: playing)
+        effects += withHelper.helperFinished(.sent, now: 1)
+        effects += withHelper.reported(paused)
+        #expect(!effects.contains(.pressMediaKey))
+        #expect(sends(effects) == 1)
+    }
+
+    @Test func mediaKeyWhenTheHelperSentNothing() {
+        var toggle = PlayPauseToggle()
+        var effects = toggle.doubleTap(helperRunning: true, nowPlaying: playing)
+        effects += toggle.helperFinished(.notSent, now: 1)
+        #expect(effects == [.sendToHelper, .pressMediaKey])
+        // The helper still reports what the key did.
+        #expect(toggle.reported(paused) == [.show(.paused)])
+        // A late duplicate reply never presses the key again.
+        #expect(toggle.helperFinished(.notSent, now: 1.1) == [])
+    }
+
+    @Test func neverBothForOneDoubleTap() {
+        // The state change arrives before the helper finishes: it was sent, so a failing
+        // exit afterwards must not press the key as well.
+        var toggle = PlayPauseToggle()
+        _ = toggle.doubleTap(helperRunning: true, nowPlaying: playing)
+        #expect(toggle.reported(paused) == [.show(.paused)])
+        #expect(toggle.helperFinished(.notSent, now: 1) == [])
+
+        // A helper that hung and was stopped may have sent it: no key either.
+        var hung = PlayPauseToggle()
+        _ = hung.doubleTap(helperRunning: true, nowPlaying: playing)
+        #expect(hung.helperFinished(.unknown, now: 3) == [])
+        #expect(hung.tick(now: 3 + GestureConstants.playPauseConfirmWindow) == [.show(.unknown)])
+    }
+
+    @Test func unreadableResultShowsPlayPause() {
+        var toggle = PlayPauseToggle()
+        _ = toggle.doubleTap(helperRunning: true, nowPlaying: playing)
+        // No deadline until the helper has finished.
+        #expect(toggle.tick(now: 100) == [])
+        #expect(toggle.helperFinished(.sent, now: 1) == [])
+        #expect(toggle.tick(now: 1.5) == [])
+        #expect(toggle.tick(now: 1 + GestureConstants.playPauseConfirmWindow) == [.show(.unknown)])
+        #expect(!toggle.isWaiting)
+        // A report after giving up changes nothing.
+        #expect(toggle.reported(paused) == [])
+    }
+
+    @Test func doubleTapWhileWaitingIsIgnored() {
+        var toggle = PlayPauseToggle()
+        _ = toggle.doubleTap(helperRunning: true, nowPlaying: playing)
+        #expect(toggle.doubleTap(helperRunning: true, nowPlaying: playing) == [])
+        #expect(toggle.doubleTap(helperRunning: false, nowPlaying: nil) == [])
+    }
+
+    @Test func clearingForgetsTheWaitingToggle() {
+        var toggle = PlayPauseToggle()
+        _ = toggle.doubleTap(helperRunning: true, nowPlaying: playing)
+        toggle.clear()
+        #expect(!toggle.isWaiting)
+        #expect(toggle.helperFinished(.notSent, now: 1) == [])
+        #expect(toggle.reported(paused) == [])
+    }
+
+    @Test func usesTheHelpersTogglePlayPauseCommand() {
+        // kMRTogglePlayPause in mediaremote-adapter's MediaRemote.h.
+        #expect(PlayPauseToggle.toggleCommand == 2)
     }
 }

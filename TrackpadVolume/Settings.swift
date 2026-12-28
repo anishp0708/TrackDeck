@@ -9,7 +9,7 @@ nonisolated enum GestureConstants {
     //
     // Three areas that never overlap, built from two shared borders:
     //
-    //   y >= 0.85  | volume bar (x 0.50 up to 0.90)   | mute corner (x >= 0.90) |
+    //   y >= 0.85  | volume bar (x 0.50 up to 0.90)   | play/pause corner (x >= 0.90) |
     //   y <  0.85  |                                  | brightness bar (x >= 0.90) |
     //   y <= 0.15  | media bar (x 0 up to 0.90)                                  |
     //
@@ -17,10 +17,10 @@ nonisolated enum GestureConstants {
     // it (y = 0.85), so every point is in at most one area. The media bar's top border
     // (y = 0.15) belongs to the media bar.
 
-    /// Shared vertical border: the volume bar ends here; the mute corner and brightness bar
+    /// Shared vertical border: the volume bar ends here; the play/pause corner and brightness bar
     /// start here.
     static let rightEdgeMinX: Double = 0.90
-    /// Shared horizontal border: the volume bar and mute corner start here; the brightness
+    /// Shared horizontal border: the volume bar and play/pause corner start here; the brightness
     /// bar ends here.
     static let topStripMinY: Double = 0.85
     /// Left edge of the volume bar.
@@ -80,8 +80,9 @@ nonisolated enum GestureConstants {
     static let mediaEndMargin: Double = 1
     /// A slide that ends this close to where it started (seconds) doesn't jump at all.
     static let mediaMinJump: Double = 0.5
-    /// A jump that hasn't finished after this many seconds is stopped.
-    static let mediaSeekTimeout: Double = 3
+    /// A media helper command (a jump, or play/pause) that hasn't finished after this many
+    /// seconds is stopped.
+    static let mediaCommandTimeout: Double = 3
     /// On quit, the media stream gets this long to stop by itself before it's killed.
     static let mediaStopTimeout: Double = 0.3
 
@@ -100,15 +101,18 @@ nonisolated enum GestureConstants {
     /// is reported is obeyed, so no extra wait is needed.
     static let spaceSwitchSettleDelay: Double = 0
 
-    // MARK: Mute tap
+    // MARK: Play/pause tap
 
     /// Each tap: the finger must lift within this many seconds of landing.
-    static let muteTapMaxDuration: Double = 0.3
+    static let playPauseTapMaxDuration: Double = 0.3
     /// Each tap: the finger must move less than this (normalized pad units) between landing
     /// and lifting.
-    static let muteTapMaxMovement: Double = 0.03
+    static let playPauseTapMaxMovement: Double = 0.03
     /// Double tap: the second tap must land within this many seconds of the first lifting.
-    static let muteDoubleTapWindow: Double = 0.4
+    static let playPauseDoubleTapWindow: Double = 0.4
+    /// After play/pause is sent, wait this long (seconds) for the media helper to report
+    /// the new state; if it doesn't, the pill says "Play/Pause" instead of guessing.
+    static let playPauseConfirmWindow: Double = 1.0
     /// Clicks stay blocked (and the pointer still) this long after the last finger lifts,
     /// to catch the clicks that tap to click sends after the taps.
     static let clickBlockAfterLift: Double = 0.35

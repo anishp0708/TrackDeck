@@ -36,8 +36,6 @@ final class VolumeController {
     private(set) var isMuted = false
     /// The current device, only if its volume can be controlled.
     private(set) var controllableDevice: VolumeDevice?
-    /// The current output device, even if it has no volume control (it may still have mute).
-    @ObservationIgnored private(set) var currentDevice: VolumeDevice?
 
     var isSupported: Bool { controllableDevice != nil }
 
@@ -72,7 +70,6 @@ final class VolumeController {
         guard let id = CoreAudioVolume.defaultOutputDevice() else {
             deviceID = AudioObjectID(kAudioObjectUnknown)
             deviceName = "No output device"
-            currentDevice = nil
             controllableDevice = nil
             volume = nil
             isMuted = false
@@ -82,7 +79,6 @@ final class VolumeController {
         deviceID = id
         deviceName = CoreAudioVolume.name(of: id) ?? "Unknown device"
         let method = CoreAudioVolume.detectMethod(for: id)
-        currentDevice = VolumeDevice(id: id, method: method)
         if method == .none {
             controllableDevice = nil
             volume = nil
@@ -250,25 +246,6 @@ nonisolated enum CoreAudioVolume {
                 _ = setUInt32(0, on: device.id, addr)
             }
         }
-    }
-
-    /// True if the device has a mute control that can be changed.
-    static func canMute(_ device: VolumeDevice) -> Bool {
-        muteAddresses(for: device).contains { hasProperty(device.id, $0) && isSettable(device.id, $0) }
-    }
-
-    /// Mutes or unmutes with the device's mute control, leaving the volume level alone.
-    /// Returns false if Core Audio refused.
-    @discardableResult
-    static func setMuted(_ muted: Bool, _ device: VolumeDevice) -> Bool {
-        var allOK = true
-        var any = false
-        for addr in muteAddresses(for: device)
-        where hasProperty(device.id, addr) && isSettable(device.id, addr) {
-            any = true
-            allOK = setUInt32(muted ? 1 : 0, on: device.id, addr) && allOK
-        }
-        return any && allOK
     }
 
     static func defaultOutputDevice() -> AudioObjectID? {

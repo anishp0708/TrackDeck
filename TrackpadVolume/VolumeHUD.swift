@@ -5,8 +5,17 @@ import SwiftUI
 @MainActor
 @Observable
 final class VolumeHUDState {
-    /// Whether the pill shows volume or brightness, or the media position.
-    var showsMedia = false
+    /// What the pill shows.
+    enum Mode: Equatable {
+        /// Volume or brightness (see `kind`).
+        case level
+        /// The media position while scrubbing.
+        case media
+        /// The result of a play/pause double tap.
+        case playPause(PlayPauseResult)
+    }
+
+    var mode: Mode = .level
     /// Whether the level pill shows volume or brightness.
     var kind: GestureEngine.Kind = .volume
     /// The value shown, 0...1.
@@ -52,7 +61,7 @@ final class VolumeHUD {
         hideWorkItem?.cancel()
         hideWorkItem = nil
 
-        state.showsMedia = false
+        state.mode = .level
         state.kind = kind
         state.supported = value != nil
         state.value = value ?? 0
@@ -66,7 +75,7 @@ final class VolumeHUD {
         hideWorkItem?.cancel()
         hideWorkItem = nil
 
-        state.showsMedia = true
+        state.mode = .media
         switch display {
         case .position(let position, let duration):
             state.mediaMessage = nil
@@ -82,9 +91,19 @@ final class VolumeHUD {
         present()
     }
 
+    /// Shows the result of a play/pause double tap. Replaces whatever the pill was showing
+    /// (volume, brightness or the timeline) in the same update, so it switches over cleanly.
+    func showPlayPause(_ result: PlayPauseResult) {
+        showGeneration += 1
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
+        state.mode = .playPause(result)
+        present()
+    }
+
     /// Moves the media pill's position (only while it's showing a position).
     func updateMedia(position: Double, duration: Double) {
-        guard isVisible, state.showsMedia, state.mediaMessage == nil else { return }
+        guard isVisible, state.mode == .media, state.mediaMessage == nil else { return }
         state.mediaPosition = position
         state.mediaDuration = duration
     }
@@ -109,7 +128,7 @@ final class VolumeHUD {
     /// Updates the displayed value live (only while visible, and only for the kind being
     /// shown, so a late volume update can't appear on the brightness pill or vice versa).
     func update(_ kind: GestureEngine.Kind, value: Double, muted: Bool = false) {
-        guard isVisible, !state.showsMedia, state.supported, state.kind == kind else { return }
+        guard isVisible, state.mode == .level, state.supported, state.kind == kind else { return }
         state.value = value
         state.muted = muted
     }
@@ -168,7 +187,7 @@ final class VolumeHUD {
 
     /// Centers the pill just below the menu bar and notch on the screen with the pointer.
     private func position(_ panel: NSPanel) {
-        let size = state.showsMedia ? Self.mediaSize : Self.size
+        let size = state.mode == .media ? Self.mediaSize : Self.size
         let mouse = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
                 ?? NSScreen.main else { return }
@@ -188,11 +207,35 @@ private struct VolumeHUDView: View {
     let state: VolumeHUDState
 
     var body: some View {
-        if state.showsMedia {
-            mediaBody
-        } else {
+        switch state.mode {
+        case .level:
             levelBody
+        case .media:
+            mediaBody
+        case .playPause(let result):
+            playPauseBody(result)
         }
+    }
+
+    /// A play or pause icon with what actually happened.
+    private func playPauseBody(_ result: PlayPauseResult) -> some View {
+        let (icon, text): (String, String) = switch result {
+        case .playing: ("play.fill", "Playing")
+        case .paused: ("pause.fill", "Paused")
+        case .unknown: ("playpause.fill", "Play/Pause")
+        case .nothingPlaying: ("playpause", "Nothing playing")
+        }
+        return HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 22)
+            Text(text)
+                .font(.system(size: 13, weight: .medium))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .frame(width: VolumeHUD.size.width, height: VolumeHUD.size.height)
+        .glassEffect(.regular, in: .capsule)
     }
 
     private var mediaBody: some View {
