@@ -5,12 +5,17 @@ import SwiftUI
 @MainActor
 @Observable
 final class VolumeHUDState {
-    var volume: Double = 0
+    /// Whether the pill shows volume or brightness.
+    var kind: GestureEngine.Kind = .volume
+    /// The value shown, 0...1.
+    var value: Double = 0
+    /// Volume only.
     var muted = false
     var supported = true
 }
 
-/// A slim pill at the top of the screen showing the volume while it's being changed.
+/// A slim pill at the top of the screen showing the volume or brightness while it's being
+/// changed. One pill serves both: switching kinds swaps the content in place.
 ///
 /// It lives in a borderless, non-activating panel that ignores the mouse, never takes focus,
 /// floats above other windows (including full-screen apps) and appears on every desktop.
@@ -31,15 +36,17 @@ final class VolumeHUD {
     private var showGeneration = 0
     private var hideWorkItem: DispatchWorkItem?
 
-    /// Shows the pill (or keeps it if already visible). `volume` is nil when the device
-    /// has no volume control.
-    func show(volume: Double?, muted: Bool) {
+    /// Shows the pill (or keeps it if already visible). `value` is nil when there's nothing
+    /// to control. If the pill is already up for the other kind, its content is replaced in
+    /// the same update, so it switches over without a flicker or an old number.
+    func show(_ kind: GestureEngine.Kind, value: Double?, muted: Bool = false) {
         showGeneration += 1
         hideWorkItem?.cancel()
         hideWorkItem = nil
 
-        state.supported = volume != nil
-        state.volume = volume ?? 0
+        state.kind = kind
+        state.supported = value != nil
+        state.value = value ?? 0
         state.muted = muted
 
         let panel = panel ?? makePanel()
@@ -57,10 +64,11 @@ final class VolumeHUD {
         }
     }
 
-    /// Updates the displayed value live (only while visible).
-    func update(volume: Double, muted: Bool) {
-        guard isVisible, state.supported else { return }
-        state.volume = volume
+    /// Updates the displayed value live (only while visible, and only for the kind being
+    /// shown, so a late volume update can't appear on the brightness pill or vice versa).
+    func update(_ kind: GestureEngine.Kind, value: Double, muted: Bool = false) {
+        guard isVisible, state.supported, state.kind == kind else { return }
+        state.value = value
         state.muted = muted
     }
 
@@ -131,7 +139,7 @@ final class VolumeHUD {
     }
 }
 
-/// The pill's content: speaker icon, thin level bar, and the percent.
+/// The pill's content: speaker or sun icon, thin level bar, and the percent.
 private struct VolumeHUDView: View {
     let state: VolumeHUDState
 
@@ -142,13 +150,13 @@ private struct VolumeHUDView: View {
                 .frame(width: 22)
 
             if state.supported {
-                LevelBar(value: state.volume)
+                LevelBar(value: state.value)
                     .frame(height: 4)
                 Text(percentText)
                     .font(.system(size: 13, weight: .semibold).monospacedDigit())
                     .frame(width: 40, alignment: .trailing)
             } else {
-                Text("No volume control")
+                Text(state.kind == .volume ? "No volume control" : "No brightness control")
                     .font(.system(size: 13, weight: .medium))
                 Spacer(minLength: 0)
             }
@@ -158,13 +166,17 @@ private struct VolumeHUDView: View {
         .glassEffect(.regular, in: .capsule)
     }
 
-    /// The bar and the number both come from `state.volume`, the value the device actually
-    /// holds right now (what you hear). The number is that value rounded to a whole percent.
-    private var percent: Int { Int((min(max(state.volume, 0), 1) * 100).rounded()) }
+    /// The bar and the number both come from `state.value`, the value the device actually
+    /// holds right now (what you hear or see). The number is that value rounded to a whole percent.
+    private var percent: Int { Int((min(max(state.value, 0), 1) * 100).rounded()) }
 
     private var percentText: String { "\(percent)%" }
 
     private var iconName: String {
+        if state.kind == .brightness {
+            guard state.supported else { return "sun.min" }
+            return percent < 50 ? "sun.min.fill" : "sun.max.fill"
+        }
         guard state.supported else { return "speaker.slash" }
         if state.muted || percent == 0 { return "speaker.slash.fill" }
         switch percent {

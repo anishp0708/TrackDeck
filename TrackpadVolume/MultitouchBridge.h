@@ -83,5 +83,9 @@ typedef void (*MTUnregisterContactFrameCallbackFunction)(MTDeviceRef device,
                                                          MTContactCallbackFunction callback);
 typedef int32_t (*MTDeviceStartFunction)(MTDeviceRef device, int32_t mode);
 typedef int32_t (*MTDeviceStopFunction)(MTDeviceRef device);
+/// Physical sensor size in hundredths of a millimetre. Returns 0 on success.
+typedef int32_t (*MTDeviceGetSensorSurfaceDimensionsFunction)(MTDeviceRef device,
+                                                              int32_t *width,
+                                                              int32_t *height);
 
 #endif /* MultitouchBridge_h */

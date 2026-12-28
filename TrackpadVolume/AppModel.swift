@@ -2,13 +2,14 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-/// Connects the trackpad reader, gesture engine, volume smoother and pointer lock.
+/// Connects the trackpad reader, gesture engine, volume/brightness smoothers and pointer lock.
 /// Everything here runs on the main actor.
 @MainActor
 @Observable
 final class AppModel {
     let settings = AppSettings()
     let volume = VolumeController()
+    let brightness = BrightnessController()
     let trackpad = TrackpadReader()
     /// The live menu bar icon.
     let icon = MenuBarIcon()
@@ -23,7 +24,13 @@ final class AppModel {
 
     @ObservationIgnored private var engine = GestureEngine()
     @ObservationIgnored private let pointer = PointerLock()
-    @ObservationIgnored private var smoother: VolumeSmoother?
+    @ObservationIgnored private var volumeSmoother: VolumeSmoother?
+    /// A separate instance, so a volume glide that's still landing is never cut off by a
+    /// brightness gesture (or vice versa).
+    @ObservationIgnored private var brightnessSmoother: VolumeSmoother?
+    /// The display being changed by the current brightness gesture.
+    @ObservationIgnored private var brightnessDisplay: CGDirectDisplayID?
+    @ObservationIgnored private var menuOpenObserver: NSObjectProtocol?
     @ObservationIgnored private let hud = VolumeHUD()
     @ObservationIgnored private var lastDisplayUpdate = Date.distantPast
     @ObservationIgnored private var watchdog: Timer?
@@ -34,16 +41,14 @@ final class AppModel {
     func start() {
         // Make sure the pointer is free in case a previous run was interrupted.
         pointer.release()
-        smoother = VolumeSmoother { [weak self] heard, device in
+        let onHeard: @Sendable (HeardValue) -> Void = { [weak self] heard in
             // Delivered on the main queue.
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.volume.updateHeard(heard, for: device)
-                if device == self.volume.controllableDevice {
-                    self.hud.update(volume: heard.volume, muted: heard.muted)
-                }
+                self?.applyHeard(heard)
             }
         }
+        volumeSmoother = VolumeSmoother(onHeard: onHeard)
+        brightnessSmoother = VolumeSmoother(onHeard: onHeard)
         // Switching output device mid-gesture ends the gesture cleanly.
         volume.onDeviceChanged = { [weak self] in self?.endGestureNow() }
         trackpad.onFrame = { [weak self] frame in self?.handle(frame) }
@@ -51,6 +56,33 @@ final class AppModel {
         trackpad.start()
         setUpPointerFreeze()
         observeVolumeForIcon()
+        refreshBrightnessWhenMenuOpens()
+    }
+
+    /// Shows what the smoothers actually applied in the menu and the pill.
+    private func applyHeard(_ heard: HeardValue) {
+        switch heard {
+        case .volume(let value, let device):
+            volume.updateHeard(value, for: device)
+            if device == volume.controllableDevice {
+                hud.update(.volume, value: value.volume, muted: value.muted)
+            }
+        case .brightness(let value):
+            brightness.updateHeard(value)
+            hud.update(.brightness, value: value)
+        }
+    }
+
+    /// The menu's window becomes key each time it opens (the pill never does), so that's
+    /// when the Brightness line is refreshed.
+    private func refreshBrightnessWhenMenuOpens() {
+        menuOpenObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.brightness.refresh()
+            }
+        }
     }
 
     /// Keeps the menu bar icon in step with the volume, mute state and device support.
@@ -151,10 +183,16 @@ final class AppModel {
         guard settings.isEnabled else { return }
 
         engine.sensitivity = settings.sensitivity
+        engine.padHeightToWidth = trackpad.heightToWidth(forDevice: frame.deviceID)
         let action = engine.process(frame, commandHeld: commandHeld, now: Self.now) { [volume] in
-            // Called once, when a gesture starts. The value is kept current by a Core Audio
-            // listener on a background queue, so no Core Audio call happens here.
+            // Called once, when a volume gesture starts. The value is kept current by a Core
+            // Audio listener on a background queue, so no Core Audio call happens here.
             volume.isSupported ? volume.volume : nil
+        } currentBrightness: { [brightness] in
+            // Called once, when a brightness gesture starts (about 2 ms).
+            let reading = brightness.readForGesture()
+            self.brightnessDisplay = reading?.display
+            return reading?.value
         }
         apply(action)
         // Put the pointer back on every touch frame while frozen, in case macOS moved it
@@ -166,21 +204,30 @@ final class AppModel {
         switch action {
         case .none:
             break
-        case .began(let startVolume):
+        case .began(.volume, let startVolume):
             // Freeze first, before any volume change, so the pointer never jumps.
             pointer.freeze()
             if let startVolume, let device = volume.controllableDevice {
-                smoother?.begin(device: device, startVolume: startVolume)
-                hud.show(volume: startVolume, muted: volume.isMuted)
+                volumeSmoother?.begin(.volume(device), start: startVolume)
+                hud.show(.volume, value: startVolume, muted: volume.isMuted)
             } else {
-                hud.show(volume: nil, muted: false)
+                hud.show(.volume, value: nil)
             }
             startWatchdog()
-        case .setTarget(let value):
-            smoother?.setTarget(value)
-        case .ended(let finalVolume):
+        case .began(.brightness, let startBrightness):
+            pointer.freeze()
+            if let startBrightness, let display = brightnessDisplay {
+                brightnessSmoother?.begin(.brightness(display), start: startBrightness)
+                hud.show(.brightness, value: startBrightness)
+            } else {
+                hud.show(.brightness, value: nil)
+            }
+            startWatchdog()
+        case .setTarget(let kind, let value):
+            smoother(for: kind)?.setTarget(value)
+        case .ended(let kind, let finalValue):
             pointer.release()
-            if let finalVolume { smoother?.finish(at: finalVolume) }
+            if let finalValue { smoother(for: kind)?.finish(at: finalValue) }
             hud.scheduleHide()
             stopWatchdog()
         }
@@ -188,6 +235,10 @@ final class AppModel {
         if !engine.shouldFreezePointer {
             pointer.release()
         }
+    }
+
+    private func smoother(for kind: GestureEngine.Kind) -> VolumeSmoother? {
+        kind == .volume ? volumeSmoother : brightnessSmoother
     }
 
     /// Ends any active gesture and always gives the pointer back.

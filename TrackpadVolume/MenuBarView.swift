@@ -15,6 +15,9 @@ struct MenuBarView: View {
                     .foregroundStyle(.secondary)
             }
 
+            // Refreshed each time the menu opens (see AppModel.refreshBrightnessWhenMenuOpens).
+            LabeledContent("Brightness", value: brightnessText)
+
             if let problem = trackpadProblem {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
@@ -68,6 +71,11 @@ struct MenuBarView: View {
 
     private var volumeText: String {
         guard let value = model.volume.volume else { return "—" }
+        return value.formatted(.percent.precision(.fractionLength(0)))
+    }
+
+    private var brightnessText: String {
+        guard let value = model.brightness.brightness else { return "No brightness control" }
         return value.formatted(.percent.precision(.fractionLength(0)))
     }
 

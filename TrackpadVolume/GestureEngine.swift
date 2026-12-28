@@ -1,29 +1,39 @@
 import Foundation
 
-/// Pure gesture logic: turns touch frames + Command-key state into volume actions.
-/// No system calls, so it is fully unit-testable.
+/// Pure gesture logic: turns touch frames + Command-key state into volume or brightness
+/// actions. No system calls, so it is fully unit-testable.
 nonisolated struct GestureEngine {
-    /// What the caller should do after a frame.
+    /// What a gesture controls.
+    enum Kind: Equatable, Sendable {
+        /// Horizontal slide along the top-right strip.
+        case volume
+        /// Vertical slide along the right edge.
+        case brightness
+    }
+
+    /// What the caller should do after a frame. Values are 0...1.
     enum Action: Equatable {
         /// Nothing to do.
         case none
         /// A gesture just started (caller should freeze the pointer and show the widget).
-        /// `startVolume` is nil when the device has no volume control.
-        case began(startVolume: Double?)
-        /// Move the volume toward this target (0...1, always a whole percent).
-        case setTarget(Double)
-        /// The gesture ended (caller must release the pointer and land on `finalVolume`).
-        case ended(finalVolume: Double?)
+        /// `start` is nil when there's nothing to control (no volume or brightness control).
+        case began(Kind, start: Double?)
+        /// Move the value toward this target (always a whole percent).
+        case setTarget(Kind, Double)
+        /// The gesture ended (caller must release the pointer and land on `final`).
+        case ended(Kind, final: Double?)
     }
 
     /// The slide currently in progress.
     private struct ActiveGesture {
+        let kind: Kind
         let deviceID: Int
         let fingerID: Int
-        /// Finger x and volume (in percent) that horizontal movement is measured from.
-        var anchorX: Double
+        /// Finger position along the slide axis (in trackpad widths) and value (in percent)
+        /// that movement is measured from.
+        var anchorTravel: Double
         var anchorPercent: Double
-        /// Current target in percent; nil when the device has no volume control.
+        /// Current target in percent; nil when there's nothing to control.
         var targetPercent: Double?
         var passedDeadZone = false
     }
@@ -34,33 +44,82 @@ nonisolated struct GestureEngine {
         let fingerID: Int
     }
 
-    /// Volume change per unit of trackpad width (see GestureConstants.defaultSensitivity).
+    /// Where a finger first landed.
+    private enum Landing {
+        /// Inside a start zone, and not yet used for a gesture.
+        case startZone(Kind)
+        /// Outside both zones, or already used: can't start a gesture.
+        case notEligible
+    }
+
+    /// Change per unit of finger travel, measured in trackpad widths
+    /// (see GestureConstants.defaultSensitivity).
     var sensitivity: Double = GestureConstants.defaultSensitivity
+    /// The trackpad's height divided by its width. Vertical travel is multiplied by this, so
+    /// the same physical finger distance gives the same change in both directions.
+    var padHeightToWidth: Double = GestureConstants.defaultPadHeightToWidth
 
     private var active: ActiveGesture?
-    /// For every finger currently down: true if it first landed inside the zone and has not
-    /// yet been used for (or disqualified from) a gesture.
-    private var eligibleFingers: [FingerKey: Bool] = [:]
+    /// Every finger currently down, and where it first landed.
+    private var fingerLandings: [FingerKey: Landing] = [:]
     /// Target (percent) carried over to the next slide while Command stays held, so you can
-    /// lift your finger and slide again to keep going.
-    private var carriedPercent: Double?
+    /// lift your finger and slide again to keep going. Only used by a gesture of the same kind.
+    private var carried: (kind: Kind, percent: Double)?
     /// Time of the last frame from the active trackpad (for the safety timeout).
     private var lastFrameTime: Double = 0
 
     var isActive: Bool { active != nil }
+
+    /// What the active gesture controls, if any.
+    var activeKind: Kind? { active?.kind }
 
     /// The pointer must be frozen exactly while a gesture is active, and released otherwise.
     var shouldFreezePointer: Bool { active != nil }
 
     // MARK: - Zone tests
 
+    /// Volume start zone.
     static func isInStartZone(_ point: TouchPoint) -> Bool {
         point.x >= GestureConstants.zoneMinX && point.x <= GestureConstants.zoneMaxX
             && point.y >= GestureConstants.zoneMinY && point.y <= GestureConstants.zoneMaxY
     }
 
+    static func isInBrightnessStartZone(_ point: TouchPoint) -> Bool {
+        point.x >= GestureConstants.brightnessZoneMinX && point.x <= GestureConstants.brightnessZoneMaxX
+            && point.y >= GestureConstants.brightnessZoneMinY && point.y <= GestureConstants.brightnessZoneMaxY
+    }
+
+    /// Which gesture a finger landing here would start, if any. The zones don't overlap.
+    static func startZone(for point: TouchPoint) -> Kind? {
+        if isInStartZone(point) { return .volume }
+        if isInBrightnessStartZone(point) { return .brightness }
+        return nil
+    }
+
+    /// Volume tracking zone.
     static func isInTrackingZone(_ point: TouchPoint) -> Bool {
         point.y >= GestureConstants.trackingMinY
+    }
+
+    static func isInTrackingZone(_ point: TouchPoint, for kind: Kind) -> Bool {
+        switch kind {
+        case .volume: isInTrackingZone(point)
+        case .brightness: point.x >= GestureConstants.brightnessTrackingMinX
+        }
+    }
+
+    /// Lowest allowed target in percent.
+    private static func minPercent(for kind: Kind) -> Double {
+        kind == .brightness ? GestureConstants.brightnessMinPercent : 0
+    }
+
+    /// Finger position along the gesture's axis, in trackpad widths.
+    /// Volume: x (right is louder). Brightness: y scaled to widths (up is brighter).
+    private func travel(of point: TouchPoint, for kind: Kind) -> Double {
+        switch kind {
+        case .volume: point.x
+        case .brightness: point.y * padHeightToWidth
+        }
     }
 
     // MARK: - Frame processing
@@ -70,16 +129,19 @@ nonisolated struct GestureEngine {
     ///   - frame: fingers currently touching one trackpad.
     ///   - commandHeld: live state of the Command key.
     ///   - now: current time in seconds (any steady clock), used for the safety timeout.
-    ///   - currentVolume: the system volume; only called when a gesture starts (and not at all
+    ///   - currentVolume: the system volume; only called when a volume gesture starts (and not
     ///     when continuing after lifting the finger). nil means the device has no volume control.
+    ///   - currentBrightness: the display brightness; only called when a brightness gesture
+    ///     starts. nil means there's no brightness control.
     mutating func process(
         _ frame: TouchFrame,
         commandHeld: Bool,
         now: Double = 0,
-        currentVolume: () -> Double?
+        currentVolume: () -> Double?,
+        currentBrightness: () -> Double? = { nil }
     ) -> Action {
         updateFingerHistory(with: frame)
-        if !commandHeld { carriedPercent = nil }
+        if !commandHeld { carried = nil }
 
         if var gesture = active {
             // Frames from a different trackpad don't affect a gesture in progress.
@@ -90,31 +152,32 @@ nonisolated struct GestureEngine {
                   frame.touches.count == 1,
                   let finger = frame.touches.first,
                   finger.id == gesture.fingerID,
-                  Self.isInTrackingZone(finger)
+                  Self.isInTrackingZone(finger, for: gesture.kind)
             else {
                 return endGesture(keepTargetForNextSlide: commandHeld)
             }
 
             guard let target = gesture.targetPercent else { return .none }
 
-            let x = finger.x
+            let position = travel(of: finger, for: gesture.kind)
             if !gesture.passedDeadZone {
-                guard abs(x - gesture.anchorX) >= GestureConstants.deadZone else { return .none }
+                guard abs(position - gesture.anchorTravel) >= GestureConstants.deadZone else { return .none }
                 gesture.passedDeadZone = true
             }
 
-            // Absolute mapping from finger travel to volume: no acceleration, so the same
+            // Absolute mapping from finger travel to value: no acceleration, so the same
             // distance always gives the same change regardless of speed.
-            var raw = gesture.anchorPercent + (x - gesture.anchorX) * sensitivity * 100
+            let lowest = Self.minPercent(for: gesture.kind)
+            var raw = gesture.anchorPercent + (position - gesture.anchorTravel) * sensitivity * 100
             // At the limits, move the anchor so reversing direction responds immediately.
             if raw > 100 {
-                gesture.anchorX = x
+                gesture.anchorTravel = position
                 gesture.anchorPercent = 100
                 raw = 100
-            } else if raw < 0 {
-                gesture.anchorX = x
-                gesture.anchorPercent = 0
-                raw = 0
+            } else if raw < lowest {
+                gesture.anchorTravel = position
+                gesture.anchorPercent = lowest
+                raw = lowest
             }
 
             // Settle on whole percents. Hysteresis ignores jitter around a boundary, but a
@@ -126,37 +189,43 @@ nonisolated struct GestureEngine {
             }
             gesture.targetPercent = newTarget
             active = gesture
-            return newTarget == target ? .none : .setTarget(newTarget / 100)
+            return newTarget == target ? .none : .setTarget(gesture.kind, newTarget / 100)
         }
 
         // Not active: check whether a gesture should start.
         guard commandHeld,
               frame.touches.count == 1,
               let finger = frame.touches.first,
-              Self.isInStartZone(finger),
-              eligibleFingers[FingerKey(deviceID: frame.deviceID, fingerID: finger.id)] == true
+              case .startZone(let kind)? = fingerLandings[FingerKey(deviceID: frame.deviceID, fingerID: finger.id)],
+              Self.startZone(for: finger) == kind
         else {
             return .none
         }
 
-        // Continue from the previous slide if Command was held throughout; otherwise read
-        // the system volume once, now.
-        let startPercent = carriedPercent ?? currentVolume().map { min(max($0, 0), 1) * 100 }
-        carriedPercent = nil
+        // Continue from the previous slide of the same kind if Command was held throughout;
+        // otherwise read the current value once, now. A carried value never crosses over
+        // between volume and brightness.
+        let carriedPercent = carried?.kind == kind ? carried?.percent : nil
+        carried = nil
+        let startPercent = carriedPercent ?? {
+            let read = kind == .volume ? currentVolume() : currentBrightness()
+            return read.map { min(max($0, 0), 1) * 100 }
+        }()
 
-        active = ActiveGesture(deviceID: frame.deviceID, fingerID: finger.id,
-                               anchorX: finger.x, anchorPercent: startPercent ?? 0,
+        active = ActiveGesture(kind: kind, deviceID: frame.deviceID, fingerID: finger.id,
+                               anchorTravel: travel(of: finger, for: kind),
+                               anchorPercent: startPercent ?? 0,
                                targetPercent: startPercent)
         // A finger can only start one gesture; it must lift before starting another.
-        eligibleFingers[FingerKey(deviceID: frame.deviceID, fingerID: finger.id)] = false
+        fingerLandings[FingerKey(deviceID: frame.deviceID, fingerID: finger.id)] = .notEligible
         lastFrameTime = now
-        return .began(startVolume: startPercent.map { $0 / 100 })
+        return .began(kind, start: startPercent.map { $0 / 100 })
     }
 
-    /// Safety check, called about 10 times a second while a gesture is active.
+    /// Safety check, called about 20 times a second while a gesture is active.
     /// Ends the gesture if Command was released or touch data stopped arriving.
     mutating func tick(now: Double, commandHeld: Bool) -> Action {
-        if !commandHeld { carriedPercent = nil }
+        if !commandHeld { carried = nil }
         guard active != nil else { return .none }
         if !commandHeld || now - lastFrameTime > GestureConstants.frameTimeout {
             return endGesture(keepTargetForNextSlide: false)
@@ -166,18 +235,19 @@ nonisolated struct GestureEngine {
 
     /// Ends any gesture immediately (sleep, trackpad restart, app disabled, quit).
     mutating func reset() -> Action {
-        eligibleFingers.removeAll()
-        carriedPercent = nil
+        fingerLandings.removeAll()
+        carried = nil
         return active == nil ? .none : endGesture(keepTargetForNextSlide: false)
     }
 
     // MARK: - Helpers
 
     private mutating func endGesture(keepTargetForNextSlide: Bool) -> Action {
-        let finalPercent = active?.targetPercent
-        carriedPercent = keepTargetForNextSlide ? finalPercent : nil
+        guard let gesture = active else { return .none }
+        let finalPercent = gesture.targetPercent
+        carried = keepTargetForNextSlide ? finalPercent.map { (gesture.kind, $0) } : nil
         active = nil
-        return .ended(finalVolume: finalPercent.map { $0 / 100 })
+        return .ended(gesture.kind, final: finalPercent.map { $0 / 100 })
     }
 
     /// Records where each finger first landed and forgets fingers that lifted.
@@ -185,15 +255,15 @@ nonisolated struct GestureEngine {
         let present = Set(frame.touches.map { FingerKey(deviceID: frame.deviceID, fingerID: $0.id) })
 
         // Forget fingers from this trackpad that are no longer touching.
-        for key in eligibleFingers.keys where key.deviceID == frame.deviceID && !present.contains(key) {
-            eligibleFingers[key] = nil
+        for key in fingerLandings.keys where key.deviceID == frame.deviceID && !present.contains(key) {
+            fingerLandings[key] = nil
         }
 
-        // New fingers are eligible only if they landed inside the zone.
+        // New fingers are eligible only if they landed inside a start zone.
         for touch in frame.touches {
             let key = FingerKey(deviceID: frame.deviceID, fingerID: touch.id)
-            if eligibleFingers[key] == nil {
-                eligibleFingers[key] = Self.isInStartZone(touch)
+            if fingerLandings[key] == nil {
+                fingerLandings[key] = Self.startZone(for: touch).map(Landing.startZone) ?? .notEligible
             }
         }
     }

@@ -15,13 +15,28 @@ nonisolated enum GestureConstants {
     static let zoneMaxY: Double = 1.0
     /// Once a gesture has started, the finger may drift down to this y and still be tracked.
     static let trackingMinY: Double = 0.70
-    /// Default volume change per unit of horizontal finger travel (the menu slider can change it).
+
+    /// Brightness start zone: a strip along the right edge, below the volume zone.
+    static let brightnessZoneMinX: Double = 0.90
+    static let brightnessZoneMaxX: Double = 1.0
+    static let brightnessZoneMinY: Double = 0.28
+    static let brightnessZoneMaxY: Double = 0.55
+    /// Once a brightness gesture has started, it's tracked anywhere right of this x, at any
+    /// height, so a slide can run past the strip.
+    static let brightnessTrackingMinX: Double = 0.75
+    /// Brightness never goes below this (percent), so the screen can't go black.
+    static let brightnessMinPercent: Double = 1
+    /// Trackpad height divided by width, used when the real size can't be read. Vertical
+    /// travel is multiplied by this so the same finger distance gives the same change.
+    static let defaultPadHeightToWidth: Double = 0.62
+    /// Default change per unit of finger travel, measured in trackpad widths (the menu slider
+    /// can change it). Used for both volume (horizontal) and brightness (vertical).
     /// 0.5 means sliding across the full zone (half the pad's width) changes the volume by 25%:
     /// 1% of volume for every 2% of the trackpad's width.
     static let defaultSensitivity: Double = 0.5
     /// Range offered by the Sensitivity slider in the menu (5% ... 100% per full swipe).
     static let sensitivityRange: ClosedRange<Double> = 0.1...2.0
-    /// Horizontal movement ignored at the start so a resting finger does nothing.
+    /// Finger travel (in trackpad widths) ignored at the start so a resting finger does nothing.
     static let deadZone: Double = 0.01
     /// Finger jitter filter, in percent of volume. The target only moves to the next whole
     /// percent once the finger is this far past the halfway point between two percents.

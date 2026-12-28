@@ -88,6 +88,7 @@ private struct MultitouchAPI {
     let unregisterCallback: MTUnregisterContactFrameCallbackFunction?
     let start: MTDeviceStartFunction
     let stop: MTDeviceStopFunction
+    let sensorDimensions: MTDeviceGetSensorSurfaceDimensionsFunction?
 
     static let frameworkPath =
         "/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport"
@@ -121,8 +122,13 @@ private struct MultitouchAPI {
         let unregister = symbol("MTUnregisterContactFrameCallback",
                                 as: MTUnregisterContactFrameCallbackFunction.self)
 
+        // Optional: the pad's real size, so vertical and horizontal travel can be compared.
+        let dimensions = symbol("MTDeviceGetSensorSurfaceDimensions",
+                                as: MTDeviceGetSensorSurfaceDimensionsFunction.self)
+
         return .success(MultitouchAPI(createList: createList, registerCallback: register,
-                                      unregisterCallback: unregister, start: start, stop: stop))
+                                      unregisterCallback: unregister, start: start, stop: stop,
+                                      sensorDimensions: dimensions))
     }
 
     struct LoadError: Error {
@@ -163,6 +169,14 @@ final class TrackpadReader {
     @ObservationIgnored private var wakeObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var notificationPort: IONotificationPortRef?
     @ObservationIgnored private var restartWorkItem: DispatchWorkItem?
+    /// Height divided by width of each running trackpad, keyed by TouchFrame.deviceID.
+    @ObservationIgnored private var heightToWidthByDevice: [Int: Double] = [:]
+
+    /// The trackpad's height divided by its width. Uses the real size when the framework
+    /// reports it, otherwise GestureConstants.defaultPadHeightToWidth.
+    func heightToWidth(forDevice deviceID: Int) -> Double {
+        heightToWidthByDevice[deviceID] ?? GestureConstants.defaultPadHeightToWidth
+    }
 
     /// Loads the framework and starts all trackpads. Safe to call more than once.
     func start() {
@@ -209,6 +223,9 @@ final class TrackpadReader {
         for index in 0..<count {
             guard let raw = CFArrayGetValueAtIndex(list, index) else { continue }
             let device = UnsafeMutableRawPointer(mutating: raw)
+            if let ratio = Self.measureHeightToWidth(device, api: api) {
+                heightToWidthByDevice[Int(bitPattern: device)] = ratio
+            }
             api.registerCallback(device, contactFrameCallback)
             let result = api.start(device, 0)
             if result == 0 {
@@ -219,6 +236,17 @@ final class TrackpadReader {
         }
         devices = list
         status = started > 0 ? .running(deviceCount: started) : .noTrackpad
+    }
+
+    /// Reads the sensor's physical size. Returns nil if unavailable or implausible.
+    private static func measureHeightToWidth(_ device: MTDeviceRef, api: MultitouchAPI) -> Double? {
+        guard let getDimensions = api.sensorDimensions else { return nil }
+        var width: Int32 = 0
+        var height: Int32 = 0
+        guard getDimensions(device, &width, &height) == 0, width > 0, height > 0 else { return nil }
+        let ratio = Double(height) / Double(width)
+        // Every Apple trackpad is wider than tall; anything else means the call misbehaved.
+        return (0.3...1.0).contains(ratio) ? ratio : nil
     }
 
     private func stopDevices() {
