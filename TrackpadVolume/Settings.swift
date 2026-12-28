@@ -67,9 +67,24 @@ nonisolated enum GestureConstants {
 
     // MARK: Scrolling feel (tune these after trying it)
 
-    /// Scroll distance in pixels for one trackpad width of finger travel at a Scroll speed
-    /// of 100%. Chosen to feel close to a normal two-finger scroll.
-    static let scrollPixelsPerWidth: Double = 1600
+    /// At a Scroll speed of 100% and a slow finger, the page moves exactly as far on screen
+    /// as the finger moves on the trackpad, worked out from the trackpad's real width and the
+    /// screen's real size. These are used when either size can't be read.
+    static let defaultPadWidthMillimetres: Double = 125
+    static let defaultScreenPointsPerMillimetre: Double = 6
+    /// Scroll distance in pixels for one trackpad width of finger travel when the real
+    /// sizes can't be read (125 mm × 6 points per mm).
+    static let scrollPixelsPerWidth: Double = defaultPadWidthMillimetres * defaultScreenPointsPerMillimetre
+    /// Acceleration, like a real trackpad: up to this finger speed (trackpad widths per
+    /// second, 0.1 ≈ 1.25 cm/s) the page moves 1:1 with the finger...
+    static let scrollAccelerationStartSpeed: Double = 0.1
+    /// ...then it moves further for each bit of finger travel, rising smoothly to
+    /// `scrollAccelerationMaxGain` times as far at this finger speed and above.
+    static let scrollAccelerationFullSpeed: Double = 1.5
+    static let scrollAccelerationMaxGain: Double = 3.5
+    /// The finger speed used for acceleration is smoothed over about this long (seconds),
+    /// so one uneven touch frame can't make the page lurch.
+    static let scrollAccelerationSmoothingTime: Double = 0.03
     /// Range offered by the Scroll speed slider (multiplies the number above).
     static let scrollSpeedRange: ClosedRange<Double> = 0.25...3.0
     static let defaultScrollSpeed: Double = 1.0

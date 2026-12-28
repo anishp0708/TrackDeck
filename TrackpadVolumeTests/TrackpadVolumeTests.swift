@@ -2129,6 +2129,63 @@ struct CommandShiftScrollTests {
         return engine
     }
 
+    // MARK: Pointer lock
+
+    /// The pointer is locked from the moment the finger lands with Command + Shift, and stays
+    /// locked with no gap, not even for one frame, while undecided and while scrolling. It's
+    /// only freed when the finger lifts.
+    @Test func pointerStaysLockedFromLandingThroughScrollingUntilLift() {
+        var engine = GestureEngine()
+        #expect(feed(&engine, finger(0.5, 0.4), at: 0) == .spaceSwipeBegan)
+        #expect(engine.shouldFreezePointer)
+        // Undecided: a small move.
+        #expect(feed(&engine, finger(0.505, 0.41), at: 0.01) == .none)
+        #expect(engine.shouldFreezePointer && !engine.isScrolling)
+        // Decided: scrolling, still locked.
+        #expect(feed(&engine, finger(0.505, 0.5), at: 0.05)
+                == .scrollBegan(.init(deviceID: 1, fingerID: 1, y: 0.5, time: 0.05)))
+        #expect(engine.shouldFreezePointer && engine.isScrolling)
+        // Every touch frame and every watchdog check while scrolling keeps it locked.
+        for step in 1...30 {
+            let time = 0.05 + Double(step) * 0.011
+            #expect(feed(&engine, finger(0.505, 0.5 + Double(step) * 0.01), at: time) == .none)
+            #expect(engine.shouldFreezePointer)
+            #expect(engine.tick(now: time + 0.005, commandHeld: true, shiftHeld: true) == .none)
+            #expect(engine.shouldFreezePointer)
+        }
+        #expect(feed(&engine, at: 0.5) == .scrollEnded(lifted: true))
+        #expect(!engine.shouldFreezePointer)
+    }
+
+    /// Every way a scroll can end frees the pointer.
+    @Test func pointerIsFreedOnEveryWayAScrollCanEnd() {
+        // A second finger.
+        var second = scrolling()
+        #expect(feed(&second, finger(0.5, 0.5), finger(0.2, 0.2, id: 2), at: 0.06) == .scrollEnded(lifted: false))
+        #expect(!second.shouldFreezePointer)
+        // Command or Shift let go (after the short grace time for letting go while lifting).
+        for (command, shift) in [(false, true), (true, false), (false, false)] {
+            var keys = scrolling()
+            _ = feed(&keys, finger(0.5, 0.5), at: 0.06, command: command, shift: shift)
+            let later = 0.06 + GestureConstants.scrollKeyReleaseGrace + 0.01
+            #expect(keys.tick(now: later, commandHeld: command, shiftHeld: shift) == .scrollEnded(lifted: false))
+            #expect(!keys.shouldFreezePointer, "command \(command) shift \(shift)")
+        }
+        // A click.
+        var click = scrolling()
+        #expect(click.cancelSpaceSwipe() == .scrollEnded(lifted: false))
+        #expect(!click.shouldFreezePointer)
+        // No touch data for 0.3 s.
+        var stale = scrolling()
+        #expect(stale.tick(now: 0.05 + GestureConstants.frameTimeout + 0.01, commandHeld: true, shiftHeld: true)
+                == .scrollEnded(lifted: false))
+        #expect(!stale.shouldFreezePointer)
+        // Sleep, quit, or turning the app off.
+        var reset = scrolling()
+        #expect(reset.reset() == .scrollEnded(lifted: false))
+        #expect(!reset.shouldFreezePointer)
+    }
+
     // MARK: Choosing
 
     @Test func upAndDownScrollLeftAndRightSwitch() {
@@ -2340,10 +2397,14 @@ struct ScrollMotionTests {
         return Run(frames: frames, motion: motion)
     }
 
-    /// Same settings as the app, with the delay a 90 Hz trackpad gets.
+    /// Same settings as the app, with the delay a 90 Hz trackpad gets, acceleration off and a
+    /// fixed 1600 pixels per trackpad width (like a 1:1 scroll at about 200%), so distances
+    /// are easy to check (1:1 distance and acceleration have their own tests).
     private var settings: ScrollMotion.Settings {
         var settings = ScrollMotion.Settings()
         settings.inputDelay = 1.25 / 90
+        settings.accelerationMaxGain = 1
+        settings.pixelsPerWidth = 1600
         return settings
     }
 
@@ -2399,7 +2460,7 @@ struct ScrollMotionTests {
         let liftFrame = try #require(swipe.frames.firstIndex { $0.events.contains { $0.phase == .ended } })
         let before = swipe.speed(at: liftFrame - 1)
         let after = swipe.speed(at: liftFrame + 1)
-        let fingerSpeed = 0.8 * 0.62 * GestureConstants.scrollPixelsPerWidth
+        let fingerSpeed = 0.8 * 0.62 * settings.pixelsPerWidth
         #expect(abs(before / -fingerSpeed - 1) < 0.02)
         #expect(abs(after / before - 1) < 0.02)
         // From frame to frame around the lift, the speed never changes by more than 2%.
@@ -2536,7 +2597,55 @@ struct ScrollMotionTests {
         #expect(other.fingerPathPosition == 0 && other.stage == .following)
     }
 
+    // MARK: Distance and acceleration
+
+    @Test func accelerationOnlyStartsOnceTheFingerIsQuick() {
+        let motion = ScrollMotion(settings: ScrollMotion.Settings(), anchorY: 0, anchorTime: 0)
+        #expect(motion.accelerationGain(0) == 1)
+        #expect(motion.accelerationGain(GestureConstants.scrollAccelerationStartSpeed) == 1)
+        #expect(motion.accelerationGain(GestureConstants.scrollAccelerationFullSpeed)
+                == GestureConstants.scrollAccelerationMaxGain)
+        #expect(motion.accelerationGain(10) == GestureConstants.scrollAccelerationMaxGain)
+        // Rises steadily in between.
+        var previous = 1.0
+        for speed in stride(from: 0.0, through: 3.0, by: 0.05) {
+            let gain = motion.accelerationGain(speed)
+            #expect(gain >= previous)
+            previous = gain
+        }
+    }
+
+    @Test func aSlowFingerMovesThePageOneToOneAndAFastOneFurther() {
+        var app = ScrollMotion.Settings()
+        app.inputDelay = 1.25 / 90
+        let padHeight = app.padHeightToWidth
+        // Slow and steady (0.05 of the height per second, about 4 mm/s) for 4 s, then held
+        // still and lifted: the page moves as far as the finger did.
+        let slow = run(liftAt: 4.5, until: 6, settings: app) { 0.2 + 0.05 * min($0, 4) }
+        let slowFinger = 0.2 * padHeight * app.pixelsPerWidth
+        #expect(abs(Double(abs(slow.total)) / slowFinger - 1) < 0.03)
+        // Quick (1.5 heights per second) for 0.2 s, then held still: much further than 1:1.
+        let fast = run(liftAt: 1, settings: app) { 0.2 + 1.5 * min($0, 0.2) }
+        let fastFinger = 0.3 * padHeight * app.pixelsPerWidth
+        #expect(Double(abs(fast.total)) > 1.8 * fastFinger)
+        // The finger stopped before lifting: no glide.
+        #expect(!fast.phases.contains(.momentumBegan))
+        #expect(fast.motion.isFinished)
+    }
+
     // MARK: The events sent
+
+    @Test func everyEventGoesToTheLockedPoint() throws {
+        let point = CGPoint(x: 321, y: 654)
+        let source = CGEventSource(stateID: .privateState)
+        // A whole scroll with its glide: every event, from "began" to "momentum ended".
+        let flick = run(liftAt: 0.25, settings: settings) { 0.2 + 1.5 * $0 }
+        #expect(flick.phases.first == .began && flick.phases.last == .momentumEnded)
+        for event in flick.events {
+            let sent = try #require(ScrollDriver.makeEvent(event, source: source, location: point))
+            #expect(sent.location == point, "\(event.phase)")
+        }
+    }
 
     @Test func eventsArePixelBasedContinuousAndCarryNoModifierKeys() throws {
         let source = CGEventSource(stateID: .privateState)

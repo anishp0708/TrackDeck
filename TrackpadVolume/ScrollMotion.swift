@@ -33,8 +33,9 @@ nonisolated enum CommandShiftChoice: Equatable, Sendable {
 /// 1. Jitter filter: the finger's position only moves once the finger has moved more than
 ///    `scrollJitter` from it, so a resting finger keeps the page completely still, while
 ///    slow, steady movement passes through evenly.
-/// 2. Ease-in: for the first `scrollEaseInDuration`, only part of the movement counts,
-///    rising smoothly to all of it, so the page starts gently.
+/// 2. Acceleration and ease-in: a slow finger moves the page 1:1, a fast one further (see
+///    `accelerationGain`); for the first `scrollEaseInDuration`, only part of the movement
+///    counts, rising smoothly to all of it, so the page starts gently.
 /// 3. The finger's path is replayed `inputDelay` behind real time, interpolating between
 ///    touch frames, so each screen frame gets an exact, evenly spaced position even
 ///    though touch frames don't arrive in time with the screen.
@@ -52,6 +53,11 @@ nonisolated struct ScrollMotion {
         /// System Settings › Trackpad › Natural scrolling.
         var naturalScrolling = true
         var padHeightToWidth: Double = GestureConstants.defaultPadHeightToWidth
+        var accelerationStartSpeed: Double = GestureConstants.scrollAccelerationStartSpeed
+        var accelerationFullSpeed: Double = GestureConstants.scrollAccelerationFullSpeed
+        /// 1 turns acceleration off.
+        var accelerationMaxGain: Double = GestureConstants.scrollAccelerationMaxGain
+        var accelerationSmoothingTime: Double = GestureConstants.scrollAccelerationSmoothingTime
         /// How far behind real time the finger's path is replayed (seconds).
         var inputDelay: Double = GestureConstants.scrollInputDelayMax
         var smoothingTime: Double = GestureConstants.scrollSmoothingTime
@@ -110,8 +116,11 @@ nonisolated struct ScrollMotion {
     let anchorTime: Double
     private let anchorWidths: Double
     private var filteredWidths: Double
+    private var previousWidths: Double
+    private var previousTime: Double
     private var lastInputTime: Double
-    private var unEasedPixels = 0.0
+    /// The finger's speed (trackpad widths per second, after the jitter filter), smoothed.
+    private var fingerSpeed = 0.0
     private var easedPixels = 0.0
     private var samples: [Sample]
     private var glide: Glide?
@@ -135,6 +144,8 @@ nonisolated struct ScrollMotion {
         self.anchorTime = anchorTime
         anchorWidths = anchorY * settings.padHeightToWidth
         filteredWidths = anchorWidths
+        previousWidths = anchorWidths
+        previousTime = anchorTime
         lastInputTime = anchorTime
         samples = [Sample(time: anchorTime, position: 0)]
         // The first screen frame measures from the moment the path reaches the anchor.
@@ -188,10 +199,14 @@ nonisolated struct ScrollMotion {
         } else if raw < filteredWidths - settings.jitter {
             filteredWidths = raw + settings.jitter
         }
-        let pixels = (filteredWidths - anchorWidths) * settings.pixelsPerWidth * directionSign
-        let step = pixels - unEasedPixels
-        unEasedPixels = pixels
-        easedPixels += step * easeGain(at: time)
+        let moved = filteredWidths - previousWidths
+        let dt = time - previousTime
+        previousWidths = filteredWidths
+        previousTime = time
+        let smoothing = 1 - exp(-dt / max(settings.accelerationSmoothingTime, 1e-6))
+        fingerSpeed += (abs(moved) / dt - fingerSpeed) * smoothing
+        let step = moved * settings.pixelsPerWidth * directionSign
+        easedPixels += step * accelerationGain(fingerSpeed) * easeGain(at: time)
         samples.append(Sample(time: time, position: easedPixels))
         trimSamples()
     }
@@ -200,8 +215,9 @@ nonisolated struct ScrollMotion {
     mutating func fingerLifted() {
         guard stage == .following else { return }
         let velocity = recentVelocity()
-        let fingerSpeed = abs(velocity) / settings.pixelsPerWidth
-        guard began, fingerSpeed >= settings.glideMinFingerSpeed, let last = samples.last else {
+        // The finger's own speed at the lift (trackpad widths per second), without acceleration.
+        let liftSpeed = abs(velocity) / (settings.pixelsPerWidth * accelerationGain(fingerSpeed))
+        guard began, liftSpeed >= settings.glideMinFingerSpeed, let last = samples.last else {
             stage = .settling
             return
         }
@@ -304,6 +320,15 @@ nonisolated struct ScrollMotion {
     }
 
     // MARK: - Helpers
+
+    /// How many times further than 1:1 the page moves at a finger speed (trackpad widths per
+    /// second): 1 up to the start speed, rising smoothly to the maximum at the full speed.
+    func accelerationGain(_ speed: Double) -> Double {
+        let span = settings.accelerationFullSpeed - settings.accelerationStartSpeed
+        guard settings.accelerationMaxGain > 1, span > 0 else { return 1 }
+        let x = min(max((speed - settings.accelerationStartSpeed) / span, 0), 1)
+        return 1 + (settings.accelerationMaxGain - 1) * x * x * (3 - 2 * x)
+    }
 
     /// Ease-in weight for movement at `time`: rises smoothly from 0 to 1.
     private func easeGain(at time: Double) -> Double {

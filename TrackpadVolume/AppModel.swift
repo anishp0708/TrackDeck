@@ -229,6 +229,7 @@ final class AppModel {
     }
 
     private func refreshPointerPermission() {
+        ModifierKeys.shared.startIfPossible()
         pointerFreezeAvailable = pointer.installTapIfPossible()
         if pointerFreezeAvailable {
             permissionTimer?.invalidate()
@@ -254,14 +255,15 @@ final class AppModel {
 
     // MARK: - Frame handling
 
-    /// The live modifier keys. Reading them doesn't need Input Monitoring permission.
+    /// The modifier keys really held (see ModifierKeys: our own scroll events can't make
+    /// them look released).
     private struct Keys {
         let command: Bool
         let shift: Bool
         let controlOrOption: Bool
 
         static var now: Keys {
-            let flags = CGEventSource.flagsState(.combinedSessionState)
+            let flags = ModifierKeys.shared.current
             return Keys(command: flags.contains(.maskCommand),
                         shift: flags.contains(.maskShift),
                         controlOrOption: flags.contains(.maskControl) || flags.contains(.maskAlternate))
@@ -362,13 +364,17 @@ final class AppModel {
         case .spaceSwipeEnded:
             pointer.release()
         case .scrollBegan(let start):
-            // The pointer stays held (no click); the scroll goes to the window under it.
+            // The pointer stays locked where the finger landed (since `.spaceSwipeBegan`),
+            // and every scroll event, glide included, goes to that point, so the scroll
+            // stays in the window it started in.
+            let location = pointer.lockedPoint
             var scrollSettings = ScrollMotion.Settings()
-            scrollSettings.pixelsPerWidth = GestureConstants.scrollPixelsPerWidth * settings.scrollSpeed
+            scrollSettings.pixelsPerWidth = oneToOnePixelsPerWidth(deviceID: start.deviceID, at: location)
+                * settings.scrollSpeed
             scrollSettings.naturalScrolling = naturalScrolling
             scrollSettings.padHeightToWidth = trackpad.heightToWidth(forDevice: start.deviceID)
             scroller.begin(deviceID: start.deviceID, fingerID: start.fingerID, y: start.y,
-                           time: start.time, settings: scrollSettings)
+                           time: start.time, location: location, settings: scrollSettings)
         case .scrollEnded(let lifted):
             pointer.release()
             if lifted {
@@ -401,6 +407,26 @@ final class AppModel {
         }
     }
 
+    /// Scroll pixels for one trackpad width of finger travel that move the page exactly as
+    /// far on screen as the finger moved: the trackpad's real width times the real points per
+    /// millimetre of the screen the scroll is on.
+    private func oneToOnePixelsPerWidth(deviceID: Int, at point: CGPoint?) -> Double {
+        let padWidth = trackpad.widthMillimetres(forDevice: deviceID)
+            ?? GestureConstants.defaultPadWidthMillimetres
+        var pointsPerMillimetre = GestureConstants.defaultScreenPointsPerMillimetre
+        var display = CGMainDisplayID()
+        var count: UInt32 = 0
+        if let point, CGGetDisplaysWithPoint(point, 1, &display, &count) == .success, count == 0 {
+            display = CGMainDisplayID()
+        }
+        let millimetres = CGDisplayScreenSize(display).width
+        let points = CGDisplayBounds(display).width
+        if millimetres > 50, points > 0 {
+            pointsPerMillimetre = points / millimetres
+        }
+        return padWidth * pointsPerMillimetre
+    }
+
     // MARK: - Space switch queue
 
     /// Watches for space changes (which advance the queue) and for sleep (which clears it).
@@ -417,7 +443,8 @@ final class AppModel {
                                        object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.clearSpaceQueue()
-                self?.scroller.stop()
+                // Ends any gesture (scroll and glide included) and frees the pointer.
+                self?.endGestureNow()
                 self?.media.stop()
             }
         }

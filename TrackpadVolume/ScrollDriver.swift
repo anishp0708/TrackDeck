@@ -23,6 +23,9 @@ nonisolated final class ScrollDriver: NSObject, @unchecked Sendable {
         var motion: ScrollMotion?
         var deviceID = 0
         var fingerID = 0
+        /// Where every event of this scroll (glide included) is sent: the point the pointer
+        /// is locked at, so the scroll always goes to the window it started in.
+        var location: CGPoint?
         /// The latest touch frames, so a scroll can pick up frames that arrived before the
         /// main thread decided to scroll, and measure the touch frame rate.
         var recent: [TouchFrame] = []
@@ -83,26 +86,29 @@ nonisolated final class ScrollDriver: NSObject, @unchecked Sendable {
                 state.recent.removeFirst(state.recent.count - Self.recentFrameLimit)
             }
             guard var motion = state.motion else { return }
-            post(motion.handle(frame, deviceID: state.deviceID, fingerID: state.fingerID))
+            post(motion.handle(frame, deviceID: state.deviceID, fingerID: state.fingerID), at: state.location)
             state.motion = motion.isFinished ? nil : motion
         }
     }
 
     // MARK: - Control (main thread)
 
-    /// Starts scrolling with the finger described by `start`.
+    /// Starts scrolling with the finger described by `start`, sending every event to
+    /// `location` (the locked pointer position).
     @MainActor
-    func begin(deviceID: Int, fingerID: Int, y: Double, time: Double, settings: ScrollMotion.Settings) {
+    func begin(deviceID: Int, fingerID: Int, y: Double, time: Double, location: CGPoint?,
+               settings: ScrollMotion.Settings) {
         followScreenUnderPointer()
         state.withLock { state in
-            // Anything still running (a glide) ends first.
-            if var old = state.motion { post(old.stop()) }
+            // Anything still running (a glide) ends first, where it was going.
+            if var old = state.motion { post(old.stop(), at: state.location) }
+            state.location = location
             var settings = settings
             settings.inputDelay = Self.inputDelay(for: deviceID, in: state.recent)
             var motion = ScrollMotion(settings: settings, anchorY: y, anchorTime: time)
             // Frames that arrived after the decision but before this call.
             for frame in state.recent where frame.time > time {
-                post(motion.handle(frame, deviceID: deviceID, fingerID: fingerID))
+                post(motion.handle(frame, deviceID: deviceID, fingerID: fingerID), at: location)
             }
             state.motion = motion.isFinished ? nil : motion
             state.deviceID = deviceID
@@ -124,7 +130,7 @@ nonisolated final class ScrollDriver: NSObject, @unchecked Sendable {
     func stop() {
         state.withLock { state in
             guard var motion = state.motion else { return }
-            post(motion.stop())
+            post(motion.stop(), at: state.location)
             state.motion = nil
         }
     }
@@ -134,7 +140,7 @@ nonisolated final class ScrollDriver: NSObject, @unchecked Sendable {
     func stopGlide() {
         state.withLock { state in
             guard var motion = state.motion else { return }
-            post(motion.stopAfterLift())
+            post(motion.stopAfterLift(), at: state.location)
             state.motion = motion.isFinished ? nil : motion
         }
     }
@@ -145,7 +151,7 @@ nonisolated final class ScrollDriver: NSObject, @unchecked Sendable {
         let time = link.targetTimestamp
         let idle = state.withLock { state -> Bool in
             guard var motion = state.motion else { return true }
-            post(motion.frame(at: time))
+            post(motion.frame(at: time), at: state.location)
             state.motion = motion.isFinished ? nil : motion
             return motion.isFinished
         }
@@ -198,19 +204,22 @@ nonisolated final class ScrollDriver: NSObject, @unchecked Sendable {
 
     /// Posts events in order. Called with the state locked, so events from different
     /// threads can never be sent out of order.
-    private func post(_ events: [ScrollMotion.Event]) {
+    private func post(_ events: [ScrollMotion.Event], at location: CGPoint?) {
         for event in events {
-            Self.makeEvent(event, source: source)?.post(tap: .cghidEventTap)
+            Self.makeEvent(event, source: source, location: location)?.post(tap: .cghidEventTap)
         }
     }
 
     /// A vertical, pixel-based, continuous scroll-wheel event with its phases set and no
-    /// modifier flags.
-    static func makeEvent(_ event: ScrollMotion.Event, source: CGEventSource?) -> CGEvent? {
+    /// modifier flags, aimed at `location` (global display coordinates; nil: wherever the
+    /// pointer is).
+    static func makeEvent(_ event: ScrollMotion.Event, source: CGEventSource?,
+                          location: CGPoint? = nil) -> CGEvent? {
         guard let scroll = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1,
                                    wheel1: Int32(clamping: event.pixels), wheel2: 0, wheel3: 0)
         else { return nil }
         let (scrollPhase, momentumPhase) = phases(of: event.phase)
+        if let location { scroll.location = location }
         scroll.flags = []
         scroll.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         scroll.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(event.pixels))

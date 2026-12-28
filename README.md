@@ -41,11 +41,16 @@ Shift lets you swipe sideways anywhere to switch desktop spaces, or up and down 
   and Shift in between. A swipe the other way cancels one that's still waiting.
 - **Scroll:** hold **Command** and **Shift**, put one finger anywhere on the trackpad, and
   slide up or down. Whatever is under the pointer scrolls, smoothly and following your
-  finger, in the direction set by **Natural scrolling** in System Settings › Trackpad. Lift
-  while still moving and it glides and slows down like a normal two-finger scroll; lift
-  slowly and it just stops. Touching the trackpad, clicking, pressing a key or switching
-  app stops the glide at once. The pointer stays still and nothing is clicked. Vertical
-  only; there's no widget on screen. Change how far it goes with **Scroll speed** in the menu.
+  finger, in the direction set by **Natural scrolling** in System Settings › Trackpad. The
+  pointer is locked (and stays visible) from the moment your finger lands until you lift
+  it, and every scroll event, glide included, goes to that spot, so the scroll stays in the
+  window it started in. Moving slowly, the page moves exactly as far as your finger (worked
+  out from the trackpad's and the screen's real sizes); moving fast, it goes further, like a
+  real trackpad. Lift while still moving and it glides and slows down like a normal
+  two-finger scroll, even if you let go of Command and Shift; stop before lifting and it
+  just stops. Touching the trackpad, clicking, pressing a key or switching app stops the
+  glide at once (letting go of Command or Shift doesn't). Nothing is clicked. Vertical only;
+  there's no widget on screen. Change how far it goes with **Scroll speed** in the menu.
 - **Scrub media:** hold **Command** (on its own, without Shift, Control or Option), put one
   finger on the bottom edge (from the left edge to just before the brightness bar), and
   slide: right to go forward, left to go back. The widget shows where you'll land, like
@@ -108,7 +113,9 @@ trackpad works normally.
   ended and glide phases as a real trackpad, so apps treat it like one. They come from the
   app's own event source with every modifier key cleared, so holding Command and Shift
   doesn't turn the scroll sideways or into a zoom (checked in Safari, Chrome, Xcode, Finder
-  and Preview). It moves once per screen refresh (120 times a second on a 120 Hz screen),
+  and Preview). Posting events like that makes macOS report Command and Shift as released,
+  so the app follows the keyboard's own modifier-key events instead (with the Accessibility
+  permission) and never mistakes its own scroll for you letting go. It moves once per screen refresh (120 times a second on a 120 Hz screen),
   from a background thread that gets the touch data straight from the trackpad: the finger's
   path is replayed about 14 ms behind and lightly smoothed (about 8 ms), so the page stays
   under 30 ms behind your finger and never moves in steps. A resting finger keeps the page

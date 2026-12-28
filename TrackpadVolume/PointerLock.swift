@@ -1,4 +1,5 @@
 import ApplicationServices
+import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
 import Synchronization
@@ -146,7 +147,10 @@ nonisolated final class PointerLock: @unchecked Sendable {
     func freeze(hideCursor: Bool = true, requiredFlags: CGEventFlags = .maskCommand,
                 releaseOnClick: Bool = false) {
         guard GestureConstants.freezePointerDuringGesture else { return }
-        let point = CGEvent(source: nil)?.location ?? .zero
+        // Whole points: macOS rounds a warped pointer down to whole points, so a fractional
+        // spot could never be held exactly.
+        let location = CGEvent(source: nil)?.location ?? .zero
+        let point = CGPoint(x: location.x.rounded(.down), y: location.y.rounded(.down))
         state.withLock {
             $0.frozen = true
             $0.point = point
@@ -166,6 +170,9 @@ nonisolated final class PointerLock: @unchecked Sendable {
 
     /// True while the pointer is being held still.
     var isFrozen: Bool { state.withLock { $0.frozen } }
+
+    /// Where the pointer is being held (global display coordinates), or nil when it's free.
+    var lockedPoint: CGPoint? { state.withLock { $0.frozen ? $0.point : nil } }
 
     /// True once if a physical click released a space-swipe freeze since the last call.
     func takeReleasedByClick() -> Bool {
@@ -301,12 +308,12 @@ nonisolated final class PointerLock: @unchecked Sendable {
             guard current.frozen else { return holdForClickGuard(event: event) }
 
             // Independent safety net, in case the main thread is busy: release if touch data
-            // stopped or a required key (Command, plus Shift for space swipes) is no longer
-            // held. Reads the live key state rather than the event's own flags, which trackpad
-            // movement events may not carry.
+            // stopped or a required key (Command, plus Shift for space swipes and scrolls) is
+            // no longer held. Reads the keyboard's own key state (ModifierKeys), never the
+            // event's flags or `flagsState`, which our own scroll events reset.
             let stale = ProcessInfo.processInfo.systemUptime - current.lastTouchFrame
                 > GestureConstants.frameTimeout
-            let keysHeld = CGEventSource.flagsState(.combinedSessionState).contains(current.requiredFlags)
+            let keysHeld = ModifierKeys.shared.current.contains(current.requiredFlags)
             if stale || !keysHeld {
                 release()
                 return Unmanaged.passUnretained(event)
@@ -369,6 +376,111 @@ nonisolated final class PointerLock: @unchecked Sendable {
         Self.warpBackIfMoved(to: point)
         return nil
     }
+}
+
+/// The modifier keys the user is really holding, safe to read from any thread.
+///
+/// Why not just `CGEventSource.flagsState`: every scroll event TrackDeck posts (with its
+/// flags cleared, so the scroll doesn't turn sideways or into a zoom) also resets the
+/// system's modifier state, in `.combinedSessionState` and `.hidSystemState` alike. Read that
+/// way, Command and Shift looked released a moment into every Command + Shift scroll, which
+/// let the pointer go and ended the scroll.
+///
+/// Instead, a listen-only event tap follows the keyboard's own "modifier changed" events.
+/// Our scroll events are never of that kind, so they can't change what this reports. Until
+/// the tap is running (no Accessibility permission yet), it falls back to `flagsState`.
+nonisolated final class ModifierKeys: @unchecked Sendable {
+    static let shared = ModifierKeys()
+
+    /// The latest modifier flags from the keyboard, or nil while the tap isn't running.
+    private let tracked = Mutex<CGEventFlags?>(nil)
+    private let tap = Mutex<CFMachPort?>(nil)
+
+    private init() {}
+
+    /// The modifier flags held right now.
+    ///
+    /// While Secure Input is on (a password field has focus), macOS hides keyboard events
+    /// from event taps, so the system's own state is used instead, and the tracked state is
+    /// picked up again from it once Secure Input ends.
+    var current: CGEventFlags {
+        let secure = IsSecureEventInputEnabled()
+        return tracked.withLock { tracked -> CGEventFlags in
+            if secure || wasSecure.withLock({ $0 }) {
+                let flags = CGEventSource.flagsState(.combinedSessionState)
+                if tracked != nil { tracked = flags }
+                wasSecure.withLock { $0 = secure }
+                return flags
+            }
+            return tracked ?? CGEventSource.flagsState(.combinedSessionState)
+        }
+    }
+
+    /// True while Secure Input was on at the last read.
+    private let wasSecure = Mutex(false)
+
+    /// Starts following the keyboard, if permitted. Safe to call more than once.
+    @discardableResult
+    func startIfPossible() -> Bool {
+        if tap.withLock({ $0 != nil }) { return true }
+        guard PointerLock.hasPermission else { return false }
+        let mask = CGEventMask(1 << CGEventType.flagsChanged.rawValue)
+        guard let port = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .tailAppendEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: modifierTapCallback,
+            userInfo: Unmanaged.passUnretained(self).toOpaque())
+        else {
+            print("TrackDeck: couldn't create the modifier key tap")
+            return false
+        }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else { return false }
+        tap.withLock { $0 = port }
+        // Start from the current state; no keys have been posted over it at this point.
+        tracked.withLock { $0 = CGEventSource.flagsState(.combinedSessionState) }
+        let handoff = RunLoopSourceHandoff(source: source)
+        let thread = Thread {
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), handoff.source, .commonModes)
+            CFRunLoopRun()
+        }
+        thread.name = "TrackDeck.modifierKeys"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        CGEvent.tapEnable(tap: port, enable: true)
+        return true
+    }
+
+    /// Tap thread.
+    fileprivate func handleTapEvent(type: CGEventType, event: CGEvent) {
+        switch type {
+        case .flagsChanged:
+            let flags = event.flags
+            tracked.withLock { $0 = flags }
+        case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            // macOS turned the tap off: turn it back on, and don't trust what we have,
+            // since a key change may have been missed while it was off.
+            if let port = tap.withLock({ $0 }) { CGEvent.tapEnable(tap: port, enable: true) }
+            tracked.withLock { $0 = CGEventSource.flagsState(.combinedSessionState) }
+        default:
+            break
+        }
+    }
+}
+
+/// C callback for the modifier key tap. Runs on its own thread; never changes an event.
+nonisolated private func modifierTapCallback(
+    proxy: CGEventTapProxy,
+    type: CGEventType,
+    event: CGEvent,
+    userInfo: UnsafeMutableRawPointer?
+) -> Unmanaged<CGEvent>? {
+    if let userInfo {
+        Unmanaged<ModifierKeys>.fromOpaque(userInfo).takeUnretainedValue()
+            .handleTapEvent(type: type, event: event)
+    }
+    return Unmanaged.passUnretained(event)
 }
 
 /// Lets this background app hide the pointer.
