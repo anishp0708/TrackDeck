@@ -44,11 +44,12 @@ nonisolated enum GestureConstants {
     // MARK: Space swipe
 
     /// Start zone for switching spaces (Command + Shift): the middle of the pad. It doesn't
-    /// touch the volume bar (y >= 0.85) or the right-edge areas (x >= 0.90).
-    static let spaceZoneMinX: Double = 0.20
-    static let spaceZoneMaxX: Double = 0.80
-    static let spaceZoneMinY: Double = 0.20
-    static let spaceZoneMaxY: Double = 0.75
+    /// touch the volume bar (y >= 0.85) or the right-edge areas (x >= 0.90). The finger must
+    /// land inside it; the swipe may then run outside it.
+    static let spaceZoneMinX: Double = 0.23
+    static let spaceZoneMaxX: Double = 0.74
+    static let spaceZoneMinY: Double = 0.28
+    static let spaceZoneMaxY: Double = 0.79
     /// Sideways travel (in trackpad widths) that switches one space.
     static let spaceSwipeDistance: Double = 0.12
     /// Sideways travel must be at least this many times the up-and-down travel (both in
@@ -57,6 +58,21 @@ nonisolated enum GestureConstants {
     /// Once the finger has moved this far (in trackpad widths) and the movement is more up
     /// and down than sideways, the swipe is given up and the pointer released.
     static let spaceSwipeVerticalCheckDistance: Double = 0.03
+
+    // MARK: Space switch queue
+
+    /// Most switches that can wait behind the one in progress.
+    static let spaceQueueMaxWaiting: Int = 5
+    /// A switch counts as failed (or at the last space) if macOS reports no space change
+    /// within this many seconds; the queue is then cleared so it can never get stuck.
+    /// Measured on this Mac: the change is reported at the end of the slide animation,
+    /// 0.82-0.95 s after the shortcut on the external display and 0.98-1.04 s on the
+    /// built-in one, so 1 s was too short; 1.5 s leaves a safe margin.
+    static let spaceSwitchTimeout: Double = 1.5
+    /// Wait this long after a change is reported before sending the next shortcut. Measured
+    /// on this Mac: a shortcut sent mid-slide is ignored, but one sent the moment the change
+    /// is reported is obeyed, so no extra wait is needed.
+    static let spaceSwitchSettleDelay: Double = 0
 
     // MARK: Mute tap
 

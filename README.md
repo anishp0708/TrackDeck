@@ -25,7 +25,11 @@ middle to switch desktop spaces.
 - **Switch spaces:** hold **Command** and **Shift**, put one finger near the middle of the
   trackpad, and swipe: left moves to the space on the left, right moves to the space on the
   right. One swipe moves one space; lift and swipe again for another. It only changes which
-  desktop you're looking at and never moves a window.
+  desktop you're looking at and never moves a window. The finger must land in the middle
+  area, but the swipe can then run anywhere.
+  Quick swipes all count: swipe twice in a row and it moves two spaces by itself, one after
+  the other, even if the first slide is still running. You don't need to let go of Command
+  and Shift in between. A swipe the other way cancels one that's still waiting.
 
 The areas never overlap. Where your finger first lands decides what it does until you
 lift it: a volume slide can run through the corner to the edge, and a brightness slide can
@@ -55,6 +59,11 @@ trackpad works normally.
   System Settings › Keyboard › Keyboard Shortcuts › Mission Control, whatever keys they're set
   to. If one is turned off, the menu says so (the app never turns it on for you). At the
   first or last space nothing happens. The Sensitivity setting doesn't affect this swipe.
+- macOS ignores a space shortcut sent while a slide is still animating, so queued swipes are
+  sent one at a time: each as soon as macOS reports the previous change. Up to 5 can wait. If
+  a change isn't reported within 1.5 s, the waiting swipes are dropped so nothing gets
+  stuck. They're also dropped on sleep, quit, turning the app off, or if you change space
+  another way.
 - Menu bar icon that shows the current volume, plus a menu with the output device,
   volume, brightness, an Enabled switch, a Sensitivity slider and live touch data.
 - Runs in the background with no Dock icon or window.

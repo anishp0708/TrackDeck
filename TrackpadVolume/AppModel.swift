@@ -33,6 +33,11 @@ final class AppModel {
     /// The display being changed by the current brightness gesture.
     @ObservationIgnored private var brightnessDisplay: CGDirectDisplayID?
     @ObservationIgnored private var menuOpenObserver: NSObjectProtocol?
+    /// Swipes waiting to switch spaces, one switch at a time.
+    @ObservationIgnored private var spaceQueue = SpaceSwitchQueue()
+    /// Runs only while the queue is busy, for its 1-second timeout.
+    @ObservationIgnored private var spaceQueueTimer: Timer?
+    @ObservationIgnored private var spaceObservers: [NSObjectProtocol] = []
     @ObservationIgnored private let hud = VolumeHUD()
     @ObservationIgnored private var lastDisplayUpdate = Date.distantPast
     @ObservationIgnored private var watchdog: Timer?
@@ -63,6 +68,7 @@ final class AppModel {
         setUpPointerFreeze()
         observeVolumeForIcon()
         refreshBrightnessWhenMenuOpens()
+        observeSpaceChanges()
     }
 
     /// Shows what the smoothers actually applied in the menu and the pill.
@@ -131,6 +137,7 @@ final class AppModel {
 
     /// Called on quit: end everything and give the pointer back.
     func shutdown() {
+        clearSpaceQueue()
         endGestureNow()
         trackpad.stop()
         pointer.release()
@@ -140,7 +147,10 @@ final class AppModel {
         get { settings.isEnabled }
         set {
             settings.isEnabled = newValue
-            if !newValue { endGestureNow() }
+            if !newValue {
+                clearSpaceQueue()
+                endGestureNow()
+            }
         }
     }
 
@@ -299,14 +309,8 @@ final class AppModel {
                            releaseOnClick: true)
             startWatchdog()
         case .switchSpace(let direction):
-            switch SpaceSwitcher.switchSpace(direction) {
-            case .sent, .atEdge:
-                break
-            case .shortcutOff:
-                refreshSpaceShortcuts()
-            case .failed:
-                print("TrackpadVolume: couldn't switch space")
-            }
+            // Only queues the switch; detecting the next swipe never waits for it.
+            perform(spaceQueue.add(direction, now: Self.now))
         case .spaceSwipeEnded:
             pointer.release()
         }
@@ -314,6 +318,68 @@ final class AppModel {
         if !engine.shouldFreezePointer {
             pointer.release()
         }
+    }
+
+    // MARK: - Space switch queue
+
+    /// Watches for space changes (which advance the queue) and for sleep (which clears it).
+    private func observeSpaceChanges() {
+        let center = NSWorkspace.shared.notificationCenter
+        let changed = center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
+                                         object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.perform(self.spaceQueue.activeSpaceDidChange(now: Self.now))
+            }
+        }
+        let sleep = center.addObserver(forName: NSWorkspace.willSleepNotification,
+                                       object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.clearSpaceQueue()
+            }
+        }
+        spaceObservers = [changed, sleep]
+    }
+
+    /// Carries out what the queue asks for, and keeps its timer running only while needed.
+    private func perform(_ command: SpaceSwitchQueue.Command) {
+        if case .switchNow(let direction) = command {
+            switch SpaceSwitcher.switchSpace(direction) {
+            case .sent:
+                break
+            case .atEdge:
+                spaceQueue.switchCouldNotStart()
+            case .shortcutOff:
+                spaceQueue.switchCouldNotStart()
+                refreshSpaceShortcuts()
+            case .failed:
+                print("TrackpadVolume: couldn't switch space")
+                spaceQueue.switchCouldNotStart()
+            }
+        }
+        updateSpaceQueueTimer()
+    }
+
+    private func updateSpaceQueueTimer() {
+        if spaceQueue.isIdle {
+            spaceQueueTimer?.invalidate()
+            spaceQueueTimer = nil
+        } else if spaceQueueTimer == nil {
+            let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.perform(self.spaceQueue.tick(now: Self.now))
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            spaceQueueTimer = timer
+        }
+    }
+
+    /// Drops any waiting space switches (sleep, quit, app turned off).
+    private func clearSpaceQueue() {
+        spaceQueue.clear()
+        updateSpaceQueueTimer()
     }
 
     /// Toggles mute for the current output. The Core Audio work runs on the smoother's

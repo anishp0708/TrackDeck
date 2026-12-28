@@ -902,7 +902,7 @@ struct GestureEngineTests {
         }
         // The zone's own edges are inside it.
         var edge = GestureEngine()
-        #expect(swipe(&edge, finger(0.2, 0.75)) == .spaceSwipeBegan)
+        #expect(swipe(&edge, finger(0.23, 0.79)) == .spaceSwipeBegan)
     }
 
     @Test func swipeNeedsShiftAndCommandAtLanding() {
@@ -1021,5 +1021,255 @@ struct GestureEngineTests {
         #expect(feedBoth(&engine, frame()) == .ended(.brightness, final: 0.25))
         // Back to volume: read fresh, not 60 and not 25.
         #expect(feedBoth(&engine, frame(finger(0.6, 0.9, id: 3)), volume: 0.4) == .began(.volume, start: 0.4))
+    }
+
+    // MARK: Space zone
+
+    @Test func spaceZoneAndItsBorders() {
+        let inside = [(0.23, 0.28), (0.74, 0.79), (0.23, 0.79), (0.74, 0.28), (0.5, 0.5)]
+        let outside = [(0.2299, 0.5), (0.7401, 0.5), (0.5, 0.2799), (0.5, 0.7901)]
+        for (x, y) in inside {
+            #expect(GestureEngine.area(for: finger(x, y)) == .spaceZone, "(\(x), \(y))")
+        }
+        for (x, y) in outside {
+            #expect(GestureEngine.area(for: finger(x, y)) == nil, "(\(x), \(y))")
+        }
+        // Clear of the other areas.
+        #expect(GestureConstants.spaceZoneMaxY < GestureConstants.topStripMinY)
+        #expect(GestureConstants.spaceZoneMaxX < GestureConstants.rightEdgeMinX)
+    }
+
+    @Test func swipeMayRunOutsideTheZoneAfterLanding() {
+        // Lands just inside the left border and finishes well outside it.
+        var left = GestureEngine()
+        #expect(swipe(&left, finger(0.24, 0.5)) == .spaceSwipeBegan)
+        #expect(swipe(&left, finger(0.11, 0.5)) == .switchSpace(.left))
+        // Lands near the top border and runs right, below the volume bar.
+        var right = GestureEngine()
+        #expect(swipe(&right, finger(0.7, 0.78)) == .spaceSwipeBegan)
+        #expect(swipe(&right, finger(0.83, 0.8)) == .switchSpace(.right))
+    }
+}
+
+// MARK: - Space switch queue
+
+/// Drives a SpaceSwitchQueue the way the app does, with a fake clock and a fake macOS:
+/// each switch is reported `slideTime` after it's sent, and a switch sent while a slide is
+/// still running is ignored (as measured on a real Mac).
+private struct FakeSpaces {
+    typealias Direction = GestureEngine.SpaceDirection
+
+    var queue = SpaceSwitchQueue()
+    var now = 0.0
+    /// Current space index and how many there are.
+    var position: Int
+    let count: Int
+    /// nil makes macOS never report a change (to test the timeout).
+    var slideTime: Double? = 0.85
+    /// Every switch sent, with its time.
+    private(set) var sent: [(direction: Direction, at: Double)] = []
+    /// Switches sent while a slide was still running (macOS would ignore them).
+    private(set) var ignored = 0
+    private var reportAt: Double?
+    private var arriving = 0
+
+    init(position: Int = 0, count: Int = 10) {
+        self.position = position
+        self.count = count
+    }
+
+    mutating func swipe(_ direction: Direction) {
+        perform(queue.add(direction, now: now))
+    }
+
+    /// Lets time pass in 10 ms steps.
+    mutating func wait(_ seconds: Double) {
+        let end = now + seconds
+        while now < end - 1e-9 {
+            now += 0.01
+            if let at = reportAt, now >= at - 1e-9 {
+                reportAt = nil
+                position += arriving
+                perform(queue.activeSpaceDidChange(now: now))
+            }
+            perform(queue.tick(now: now))
+        }
+    }
+
+    /// Someone changed space another way (keyboard, Mission Control...).
+    mutating func changedElsewhere() {
+        perform(queue.activeSpaceDidChange(now: now))
+    }
+
+    private mutating func perform(_ command: SpaceSwitchQueue.Command) {
+        guard case .switchNow(let direction) = command else { return }
+        sent.append((direction, now))
+        if reportAt != nil {
+            ignored += 1
+            return
+        }
+        let step = direction == .left ? -1 : 1
+        guard (0..<count).contains(position + step) else {
+            // First or last space: the app doesn't send anything.
+            queue.switchCouldNotStart()
+            return
+        }
+        guard let slideTime else { return }
+        arriving = step
+        reportAt = now + slideTime
+    }
+}
+
+struct SpaceSwitchQueueTests {
+    @Test func twoQuickSwipesTheSameWayMoveTwoSpaces() {
+        var spaces = FakeSpaces(position: 0)
+        spaces.swipe(.right)
+        spaces.wait(0.2)
+        spaces.swipe(.right)            // while the first slide is still running
+        spaces.wait(2.0)
+        #expect(spaces.position == 2)
+        #expect(spaces.sent.map(\.direction) == [.right, .right])
+        #expect(spaces.ignored == 0)
+        #expect(spaces.queue.isIdle)
+    }
+
+    @Test func slowSlidesStillQueueWithoutTimingOut() {
+        // The built-in display here reports each change about 1.04 s after the shortcut.
+        var spaces = FakeSpaces(position: 0)
+        spaces.slideTime = 1.04
+        spaces.swipe(.right)
+        spaces.swipe(.right)
+        spaces.swipe(.right)
+        spaces.wait(4.0)
+        #expect(spaces.position == 3)
+        #expect(spaces.ignored == 0)
+    }
+
+    @Test func threeQuickSwipesMoveThreeSpacesOneAfterAnother() {
+        var spaces = FakeSpaces(position: 5)
+        for _ in 0..<3 {
+            spaces.swipe(.left)
+            spaces.wait(0.15)
+        }
+        spaces.wait(3.0)
+        #expect(spaces.position == 2)
+        #expect(spaces.ignored == 0)
+        // Each starts as soon as the previous one is reported, not later.
+        let times = spaces.sent.map(\.at)
+        for (earlier, later) in zip(times, times.dropFirst()) {
+            #expect(abs(later - earlier - 0.85) < 0.011)
+        }
+    }
+
+    @Test func oppositeSwipeCancelsAWaitingOne() {
+        var spaces = FakeSpaces(position: 5)
+        spaces.swipe(.left)             // starts now
+        spaces.wait(0.1)
+        spaces.swipe(.left)             // waits
+        spaces.wait(0.1)
+        spaces.swipe(.right)            // cancels the waiting left
+        #expect(spaces.queue.waiting.isEmpty)
+        spaces.wait(2.0)
+        // Only the switch that was already happening is made.
+        #expect(spaces.position == 4)
+        #expect(spaces.sent.map(\.direction) == [.left])
+
+        // With nothing waiting, a right during a left switch is queued and runs afterwards.
+        var back = FakeSpaces(position: 5)
+        back.swipe(.left)
+        back.wait(0.1)
+        back.swipe(.right)
+        back.wait(2.0)
+        #expect(back.position == 5)
+        #expect(back.sent.map(\.direction) == [.left, .right])
+    }
+
+    @Test func swipeDuringASwitchWaitsForItAndThenRunsAtOnce() {
+        var spaces = FakeSpaces(position: 0)
+        spaces.swipe(.right)
+        spaces.wait(0.5)
+        spaces.swipe(.right)
+        // Not sent mid-slide...
+        #expect(spaces.sent.count == 1)
+        #expect(spaces.queue.waiting == [.right])
+        spaces.wait(0.4)
+        // ...but straight after the first one is reported (at 0.85 s).
+        #expect(spaces.sent.count == 2)
+        #expect(abs(spaces.sent[1].at - 0.85) < 0.011)
+        spaces.wait(1.0)
+        #expect(spaces.position == 2)
+    }
+
+    @Test func atMostFiveSwitchesWait() {
+        var spaces = FakeSpaces(position: 0, count: 20)
+        spaces.swipe(.right)            // in progress
+        for _ in 0..<8 {
+            spaces.swipe(.right)
+        }
+        #expect(spaces.queue.waiting.count == 5)
+        spaces.wait(10)
+        #expect(spaces.position == 6)   // 1 in progress + 5 waiting
+        #expect(spaces.ignored == 0)
+    }
+
+    @Test func switchThatTimesOutClearsTheQueueAndNeverSticks() {
+        var spaces = FakeSpaces(position: 0)
+        spaces.slideTime = nil          // macOS never reports a change
+        spaces.swipe(.right)
+        spaces.swipe(.right)
+        spaces.swipe(.right)
+        spaces.wait(spaces.queue.timeout - 0.05)
+        #expect(!spaces.queue.isIdle)
+        spaces.wait(0.1)                // past the timeout
+        #expect(spaces.queue.isIdle)
+        #expect(spaces.sent.count == 1)
+
+        // Carries on normally afterwards.
+        spaces.slideTime = 0.85
+        spaces.swipe(.right)
+        spaces.wait(1.0)
+        #expect(spaces.position == 1)
+    }
+
+    @Test func lastSpaceClearsTheQueue() {
+        var spaces = FakeSpaces(position: 1, count: 3)
+        for _ in 0..<4 {
+            spaces.swipe(.right)
+        }
+        spaces.wait(3.0)
+        #expect(spaces.position == 2)
+        #expect(spaces.queue.isIdle)
+    }
+
+    @Test func clearingOnSleepOrTurningOffDropsEverything() {
+        // Sleep and turning the app off both call clear().
+        var spaces = FakeSpaces(position: 0)
+        spaces.swipe(.right)
+        spaces.swipe(.right)
+        spaces.swipe(.right)
+        spaces.queue.clear()
+        #expect(spaces.queue.isIdle)
+        spaces.wait(2.0)
+        // The slide already started finishes, but nothing waiting is sent.
+        #expect(spaces.position == 1)
+        #expect(spaces.sent.count == 1)
+        #expect(spaces.queue.isIdle)
+
+        // A new swipe afterwards works normally.
+        spaces.swipe(.right)
+        spaces.wait(1.0)
+        #expect(spaces.position == 2)
+    }
+
+    @Test func changingSpaceAnotherWayClearsWaitingSwitches() {
+        var queue = SpaceSwitchQueue()
+        queue.settleDelay = 0.1
+        #expect(queue.add(.right, now: 0) == .switchNow(.right))
+        #expect(queue.add(.right, now: 0.1) == .none)
+        #expect(queue.activeSpaceDidChange(now: 0.85) == .none)     // our switch; settling
+        #expect(queue.waiting == [.right])
+        #expect(queue.activeSpaceDidChange(now: 0.9) == .none)      // someone else's change
+        #expect(queue.isIdle)
+        #expect(queue.tick(now: 1.0) == .none)
     }
 }
