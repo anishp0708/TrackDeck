@@ -179,8 +179,8 @@ final class PointerStandIn: NSObject {
         return CGFloat(min(max(size, 1), 4))
     }
 
-    /// The image drawn at `size` points with `scale` pixels per point, filling the whole bitmap.
-    static func rasterize(_ image: NSImage, size: CGSize, scale: CGFloat) -> CGImage? {
+    /// The image drawn at `size` points with `scale` pixels per point.
+    private static func rasterize(_ image: NSImage, size: CGSize, scale: CGFloat) -> CGImage? {
         let pixelsWide = Int((size.width * scale).rounded(.up))
         let pixelsHigh = Int((size.height * scale).rounded(.up))
         guard pixelsWide > 0, pixelsHigh > 0,
@@ -188,12 +188,9 @@ final class PointerStandIn: NSObject {
                                             pixelsHigh: pixelsHigh, bitsPerSample: 8,
                                             samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                             colorSpaceName: .deviceRGB, bytesPerRow: 0,
-                                            bitsPerPixel: 0) else { return nil }
-        // The size in points must be set before the drawing context is made: the context
-        // takes its scale from it. Set afterwards, the image is drawn at one pixel per point
-        // and only fills a corner of the bitmap, so the pointer looks far too small.
+                                            bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
         bitmap.size = size
-        guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
         context.imageInterpolation = .high
