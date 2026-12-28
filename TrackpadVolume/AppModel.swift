@@ -21,6 +21,8 @@ final class AppModel {
     private(set) var livePointerFrozen = false
     /// Whether the pointer can be frozen (Accessibility permission granted and tap ready).
     private(set) var pointerFreezeAvailable = false
+    /// Space shortcuts that are turned off in System Settings (shown in the menu).
+    private(set) var disabledSpaceShortcuts: [GestureEngine.SpaceDirection] = []
 
     @ObservationIgnored private var engine = GestureEngine()
     @ObservationIgnored private let pointer = PointerLock()
@@ -94,7 +96,22 @@ final class AppModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.brightness.refresh()
+                self?.refreshSpaceShortcuts()
             }
+        }
+        refreshSpaceShortcuts()
+    }
+
+    /// Re-reads whether "Move left/right a space" are turned on in System Settings.
+    private func refreshSpaceShortcuts() {
+        let off = SpaceSwitcher.disabledShortcuts()
+        if off != disabledSpaceShortcuts { disabledSpaceShortcuts = off }
+    }
+
+    /// Opens System Settings at Keyboard (where Keyboard Shortcuts › Mission Control lives).
+    func openKeyboardSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -181,23 +198,39 @@ final class AppModel {
 
     // MARK: - Frame handling
 
-    private static func isCommandHeld() -> Bool {
-        // Reads the live modifier state; does not need Input Monitoring permission.
-        CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand)
+    /// The live modifier keys. Reading them doesn't need Input Monitoring permission.
+    private struct Keys {
+        let command: Bool
+        let shift: Bool
+        let controlOrOption: Bool
+
+        static var now: Keys {
+            let flags = CGEventSource.flagsState(.combinedSessionState)
+            return Keys(command: flags.contains(.maskCommand),
+                        shift: flags.contains(.maskShift),
+                        controlOrOption: flags.contains(.maskControl) || flags.contains(.maskAlternate))
+        }
     }
 
     private static var now: Double { ProcessInfo.processInfo.systemUptime }
 
     private func handle(_ frame: TouchFrame) {
-        let commandHeld = Self.isCommandHeld()
+        let keys = Keys.now
+        let commandHeld = keys.command
         pointer.noteTouchFrame()
         updateTouchDisplay(frame, commandHeld: commandHeld)
 
         guard settings.isEnabled else { return }
 
+        // A physical click during a space swipe already gave the pointer back; give up the swipe.
+        if pointer.takeReleasedByClick() {
+            apply(engine.cancelSpaceSwipe())
+        }
+
         engine.sensitivity = settings.sensitivity
         engine.padHeightToWidth = trackpad.heightToWidth(forDevice: frame.deviceID)
-        let action = engine.process(frame, commandHeld: commandHeld, now: Self.now) { [volume] in
+        let action = engine.process(frame, commandHeld: commandHeld, shiftHeld: keys.shift,
+                                    controlOrOptionHeld: keys.controlOrOption, now: Self.now) { [volume] in
             // Called once, when a volume gesture starts. The value is kept current by a Core
             // Audio listener on a background queue, so no Core Audio call happens here.
             volume.isSupported ? volume.volume : nil
@@ -251,9 +284,31 @@ final class AppModel {
             startWatchdog()
         case .muteTapEnded(let toggle):
             // Keep blocking a little longer; the watchdog turns the guard off afterwards.
-            pointer.endClickGuard()
+            // After a good first tap, keep blocking for as long as a second tap could still
+            // land, so the clicks of a double tap are all caught.
+            let delay = engine.isWaitingForSecondTap
+                ? max(GestureConstants.clickBlockAfterLift, GestureConstants.muteDoubleTapWindow)
+                : GestureConstants.clickBlockAfterLift
+            pointer.endClickGuard(after: delay)
             startWatchdog()
             if toggle { toggleMute() }
+        case .spaceSwipeBegan:
+            // Hold the pointer (visible) while Command + Shift stay held; a physical click
+            // gives it straight back and goes through as a normal click.
+            pointer.freeze(hideCursor: false, requiredFlags: [.maskCommand, .maskShift],
+                           releaseOnClick: true)
+            startWatchdog()
+        case .switchSpace(let direction):
+            switch SpaceSwitcher.switchSpace(direction) {
+            case .sent, .atEdge:
+                break
+            case .shortcutOff:
+                refreshSpaceShortcuts()
+            case .failed:
+                print("TrackpadVolume: couldn't switch space")
+            }
+        case .spaceSwipeEnded:
+            pointer.release()
         }
         // Belt and braces: whenever no gesture is active, the pointer is free.
         if !engine.shouldFreezePointer {
@@ -319,9 +374,15 @@ final class AppModel {
     }
 
     private func checkWatchdog() {
-        apply(engine.tick(now: Self.now, commandHeld: Self.isCommandHeld()))
+        if pointer.takeReleasedByClick() {
+            apply(engine.cancelSpaceSwipe())
+        }
+        let keys = Keys.now
+        apply(engine.tick(now: Self.now, commandHeld: keys.command, shiftHeld: keys.shift,
+                          controlOrOptionHeld: keys.controlOrOption))
         pointer.expireClickGuardIfDone()
-        if !engine.isActive && !engine.isTrackingMuteTap && !pointer.isGuardingClicks {
+        if !engine.isActive && !engine.isTrackingMuteTap && !engine.isTrackingSpaceSwipe
+            && !pointer.isGuardingClicks {
             stopWatchdog()
         }
     }

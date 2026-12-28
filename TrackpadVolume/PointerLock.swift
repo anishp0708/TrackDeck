@@ -27,6 +27,12 @@ nonisolated final class PointerLock: @unchecked Sendable {
     private struct State {
         var frozen = false
         var point = CGPoint.zero
+        /// Keys that must stay held while frozen (the tap thread releases otherwise).
+        var requiredFlags: CGEventFlags = .maskCommand
+        /// For space swipes: a physical click gives the pointer back at once (and the click
+        /// goes through). Set to true by the tap thread when that happens.
+        var releaseOnClick = false
+        var releasedByClick = false
         /// Uptime of the last touch frame, for the tap thread's own safety timeout.
         var lastTouchFrame: TimeInterval = 0
         /// True while we have hidden the pointer (each hide must be matched by one show).
@@ -134,15 +140,22 @@ nonisolated final class PointerLock: @unchecked Sendable {
     /// Freezes the pointer where it is now and hides it, so no flicker is visible. The event
     /// tap (if permitted) swallows movement; `holdPosition()` puts the pointer back on every
     /// touch frame, which needs no permission.
-    func freeze() {
+    ///
+    /// For space swipes: `hideCursor` is false, Command + Shift must stay held, and a
+    /// physical click releases the pointer straight away (see `takeReleasedByClick()`).
+    func freeze(hideCursor: Bool = true, requiredFlags: CGEventFlags = .maskCommand,
+                releaseOnClick: Bool = false) {
         guard GestureConstants.freezePointerDuringGesture else { return }
         let point = CGEvent(source: nil)?.location ?? .zero
         state.withLock {
             $0.frozen = true
             $0.point = point
+            $0.requiredFlags = requiredFlags
+            $0.releaseOnClick = releaseOnClick
+            $0.releasedByClick = false
             $0.lastTouchFrame = ProcessInfo.processInfo.systemUptime
             // Hide/show calls are counted by macOS, so only hide once per freeze.
-            if !$0.cursorHidden && BackgroundCursor.isAllowed {
+            if hideCursor && !$0.cursorHidden && BackgroundCursor.isAllowed {
                 $0.cursorHidden = CGDisplayHideCursor(CGMainDisplayID()) == .success
             }
         }
@@ -153,6 +166,14 @@ nonisolated final class PointerLock: @unchecked Sendable {
 
     /// True while the pointer is being held still.
     var isFrozen: Bool { state.withLock { $0.frozen } }
+
+    /// True once if a physical click released a space-swipe freeze since the last call.
+    func takeReleasedByClick() -> Bool {
+        state.withLock {
+            defer { $0.releasedByClick = false }
+            return $0.releasedByClick
+        }
+    }
 
     /// While frozen, puts the pointer back if it has moved. Called on every touch frame.
     func holdPosition() {
@@ -181,6 +202,7 @@ nonisolated final class PointerLock: @unchecked Sendable {
         state.withLock {
             let wasFrozen = $0.frozen
             $0.frozen = false
+            $0.releaseOnClick = false
             if wasFrozen {
                 // Make sure it reappears exactly where it disappeared.
                 Self.warpBackIfMoved(to: $0.point)
@@ -215,13 +237,14 @@ nonisolated final class PointerLock: @unchecked Sendable {
         updateTapEnabled()
     }
 
-    /// The finger lifted: keep blocking for GestureConstants.clickBlockAfterLift, then stop.
+    /// The finger lifted: keep blocking for `delay` (normally clickBlockAfterLift), then stop.
+    /// A tap that lands again before then starts blocking afresh with `beginClickGuard()`.
     /// The caller must call `expireClickGuardIfDone()` after that delay.
-    func endClickGuard() {
+    func endClickGuard(after delay: TimeInterval = GestureConstants.clickBlockAfterLift) {
         let now = ProcessInfo.processInfo.systemUptime
         state.withLock {
             guard $0.clickGuard != nil else { return }
-            $0.clickGuard?.endsAt = now + GestureConstants.clickBlockAfterLift
+            $0.clickGuard?.endsAt = now + delay
         }
     }
 
@@ -278,12 +301,13 @@ nonisolated final class PointerLock: @unchecked Sendable {
             guard current.frozen else { return holdForClickGuard(event: event) }
 
             // Independent safety net, in case the main thread is busy: release if touch data
-            // stopped or Command is no longer held. Reads the live key state rather than the
-            // event's own flags, which trackpad movement events may not carry.
+            // stopped or a required key (Command, plus Shift for space swipes) is no longer
+            // held. Reads the live key state rather than the event's own flags, which trackpad
+            // movement events may not carry.
             let stale = ProcessInfo.processInfo.systemUptime - current.lastTouchFrame
                 > GestureConstants.frameTimeout
-            let commandHeld = CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand)
-            if stale || !commandHeld {
+            let keysHeld = CGEventSource.flagsState(.combinedSessionState).contains(current.requiredFlags)
+            if stale || !keysHeld {
                 release()
                 return Unmanaged.passUnretained(event)
             }
@@ -301,6 +325,16 @@ nonisolated final class PointerLock: @unchecked Sendable {
     /// Never swallows an up whose down was let through.
     private func handleClick(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         let now = ProcessInfo.processInfo.systemUptime
+        // A physical click during a space swipe: give the pointer back now and let the
+        // click through untouched (Command + Shift clicks must keep working).
+        let clickedDuringSwipe = type == .leftMouseDown && state.withLock { state -> Bool in
+            guard state.frozen && state.releaseOnClick else { return false }
+            state.releasedByClick = true
+            return true
+        }
+        if clickedDuringSwipe {
+            release()
+        }
         let swallow = state.withLock { state -> Bool in
             Self.expireLocked(&state, now: now)
             if type == .leftMouseDown {

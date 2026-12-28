@@ -24,13 +24,24 @@ struct MenuBarView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            if !model.disabledSpaceShortcuts.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(spaceShortcutProblem, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Open Keyboard Settings…") {
+                        model.openKeyboardSettings()
+                    }
+                }
+            }
+
             if GestureConstants.freezePointerDuringGesture {
                 if model.pointerFreezeAvailable {
                     LabeledContent("Accessibility", value: "Granted")
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         LabeledContent("Accessibility", value: "Not granted")
-                        Text("Needed to keep the pointer still while you change the volume.")
+                        Text("Needed to keep the pointer still while you use a gesture, and to switch spaces.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -98,6 +109,15 @@ struct MenuBarView: View {
         }
         .font(.system(.caption, design: .monospaced))
         .foregroundStyle(.secondary)
+    }
+
+    /// Which space shortcut is off, e.g. "“Move left a space” is turned off in Keyboard
+    /// Shortcuts › Mission Control."
+    private var spaceShortcutProblem: String {
+        let names = model.disabledSpaceShortcuts.map { "“\(SpaceSwitcher.name(of: $0))”" }
+        let list = names.joined(separator: " and ")
+        let verb = names.count == 1 ? "is" : "are"
+        return "\(list) \(verb) turned off in Keyboard Shortcuts › Mission Control, so swiping that way does nothing."
     }
 
     /// A message about trackpad reading problems, or nil if everything is fine.

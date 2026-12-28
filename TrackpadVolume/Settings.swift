@@ -41,14 +41,34 @@ nonisolated enum GestureConstants {
     /// height (so it can run up through the corner to the top).
     static let brightnessTrackingMinX: Double = 0.75
 
+    // MARK: Space swipe
+
+    /// Start zone for switching spaces (Command + Shift): the middle of the pad. It doesn't
+    /// touch the volume bar (y >= 0.85) or the right-edge areas (x >= 0.90).
+    static let spaceZoneMinX: Double = 0.20
+    static let spaceZoneMaxX: Double = 0.80
+    static let spaceZoneMinY: Double = 0.20
+    static let spaceZoneMaxY: Double = 0.75
+    /// Sideways travel (in trackpad widths) that switches one space.
+    static let spaceSwipeDistance: Double = 0.12
+    /// Sideways travel must be at least this many times the up-and-down travel (both in
+    /// trackpad widths) to switch.
+    static let spaceSwipeMinRatio: Double = 2.0
+    /// Once the finger has moved this far (in trackpad widths) and the movement is more up
+    /// and down than sideways, the swipe is given up and the pointer released.
+    static let spaceSwipeVerticalCheckDistance: Double = 0.03
+
     // MARK: Mute tap
 
-    /// The finger must lift within this many seconds of landing.
+    /// Each tap: the finger must lift within this many seconds of landing.
     static let muteTapMaxDuration: Double = 0.3
-    /// The finger must move less than this (normalized pad units) between landing and lifting.
+    /// Each tap: the finger must move less than this (normalized pad units) between landing
+    /// and lifting.
     static let muteTapMaxMovement: Double = 0.03
-    /// Clicks stay blocked (and the pointer still) this long after the finger lifts, to
-    /// catch the click that tap to click sends after a tap.
+    /// Double tap: the second tap must land within this many seconds of the first lifting.
+    static let muteDoubleTapWindow: Double = 0.4
+    /// Clicks stay blocked (and the pointer still) this long after the last finger lifts,
+    /// to catch the clicks that tap to click sends after the taps.
     static let clickBlockAfterLift: Double = 0.35
     /// Safety limit: clicks are never blocked for longer than this in one go (seconds).
     static let clickBlockMaxDuration: Double = 3.0

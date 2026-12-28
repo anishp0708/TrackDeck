@@ -476,6 +476,8 @@ struct GestureEngineTests {
                 #expect(kind == .brightness)
             case .muteTapBegan, .muteTapEnded:
                 Issue.record("a brightness slide must never trigger mute")
+            case .spaceSwipeBegan, .switchSpace, .spaceSwipeEnded:
+                Issue.record("a brightness slide must never switch spaces")
             case .none:
                 break
             }
@@ -566,6 +568,7 @@ struct GestureEngineTests {
                     GestureEngine.isInStartZone(point),
                     GestureEngine.area(for: point) == .muteCorner,
                     GestureEngine.isInBrightnessStartZone(point),
+                    GestureEngine.isInSpaceZone(point),
                 ].filter { $0 }.count
                 #expect(memberships <= 1)
             }
@@ -668,7 +671,7 @@ struct GestureEngineTests {
         #expect(step(at: 0.15) == .muteTapEnded(toggle: false))
     }
 
-    // MARK: Mute tap
+    // MARK: Mute double tap
 
     /// Feeds a timed frame for the mute-tap tests.
     private func tap(_ engine: inout GestureEngine, _ touches: TouchPoint..., at time: Double,
@@ -677,46 +680,119 @@ struct GestureEngineTests {
                        currentVolume: { 0.5 }, currentBrightness: { 0.5 })
     }
 
-    @Test func goodTapTogglesMuteOnceOnLift() {
+    /// A good first tap: lands at `time`, lifts 0.1 s later.
+    private func goodFirstTap(_ engine: inout GestureEngine, at time: Double = 0, id: Int = 1) {
+        #expect(tap(&engine, finger(0.95, 0.95, id: id), at: time) == .muteTapBegan)
+        #expect(tap(&engine, at: time + 0.1) == .muteTapEnded(toggle: false))
+        #expect(engine.isWaitingForSecondTap)
+    }
+
+    @Test func singleTapDoesNothing() {
         var engine = GestureEngine()
-        #expect(tap(&engine, finger(0.95, 0.95), at: 0) == .muteTapBegan)
-        #expect(engine.isTrackingMuteTap)
+        goodFirstTap(&engine)
+        // No second tap: the chance passes and nothing happens.
+        #expect(engine.tick(now: 0.6, commandHeld: true) == .none)
+        #expect(!engine.isWaitingForSecondTap)
+    }
+
+    @Test func twoGoodTapsToggleMuteOnceOnSecondLift() {
+        var engine = GestureEngine()
+        goodFirstTap(&engine)
+        #expect(tap(&engine, finger(0.96, 0.955, id: 2), at: 0.3) == .muteTapBegan)
         #expect(!engine.shouldFreezePointer)   // the corner uses the click guard instead
         // A small wobble is fine.
-        #expect(tap(&engine, finger(0.96, 0.955), at: 0.05) == .none)
-        #expect(tap(&engine, finger(0.955, 0.95), at: 0.1) == .none)
-        #expect(tap(&engine, at: 0.2) == .muteTapEnded(toggle: true))
-        // Never again for the same touch.
-        #expect(tap(&engine, at: 0.21) == .none)
-        #expect(engine.tick(now: 0.25, commandHeld: true) == .none)
+        #expect(tap(&engine, finger(0.955, 0.95, id: 2), at: 0.35) == .none)
+        #expect(tap(&engine, at: 0.4) == .muteTapEnded(toggle: true))
+        // Never again for the same double tap.
+        #expect(tap(&engine, at: 0.41) == .none)
+        #expect(engine.tick(now: 0.45, commandHeld: true) == .none)
         #expect(engine.reset() == .none)
-        #expect(!engine.isTrackingMuteTap)
+        #expect(!engine.isTrackingMuteTap && !engine.isWaitingForSecondTap)
+    }
+
+    @Test func tapsTooFarApartDoNothing() {
+        var engine = GestureEngine()
+        goodFirstTap(&engine)                       // lifts at 0.1
+        // Lands 0.45 s after the first lift: it's a new first tap, not a second one.
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.55) == .muteTapBegan)
+        #expect(tap(&engine, at: 0.65) == .muteTapEnded(toggle: false))
+        #expect(engine.isWaitingForSecondTap)
+    }
+
+    @Test func threeQuickTapsToggleOnce() {
+        var engine = GestureEngine()
+        goodFirstTap(&engine, at: 0, id: 1)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
+        #expect(tap(&engine, at: 0.3) == .muteTapEnded(toggle: true))
+        // The third tap starts counting from zero.
+        #expect(tap(&engine, finger(0.95, 0.95, id: 3), at: 0.4) == .muteTapBegan)
+        #expect(tap(&engine, at: 0.5) == .muteTapEnded(toggle: false))
+        // A fourth makes a new pair.
+        #expect(tap(&engine, finger(0.95, 0.95, id: 4), at: 0.6) == .muteTapBegan)
+        #expect(tap(&engine, at: 0.7) == .muteTapEnded(toggle: true))
+    }
+
+    @Test func commandReleasedBetweenTapsResetsCount() {
+        var engine = GestureEngine()
+        goodFirstTap(&engine)
+        #expect(tap(&engine, at: 0.15, command: false) == .none)
+        #expect(!engine.isWaitingForSecondTap)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.25) == .muteTapBegan)
+        #expect(tap(&engine, at: 0.35) == .muteTapEnded(toggle: false))
+
+        // Released and pressed again between frames: the watchdog's tick catches it.
+        var ticked = GestureEngine()
+        goodFirstTap(&ticked)
+        #expect(ticked.tick(now: 0.15, commandHeld: false) == .none)
+        #expect(tap(&ticked, finger(0.95, 0.95, id: 2), at: 0.25) == .muteTapBegan)
+        #expect(tap(&ticked, at: 0.35) == .muteTapEnded(toggle: false))
+    }
+
+    @Test func touchElsewhereBetweenTapsResetsCount() {
+        var engine = GestureEngine()
+        goodFirstTap(&engine)
+        // A finger anywhere else (here, the middle of the pad) in between.
+        #expect(tap(&engine, finger(0.4, 0.4, id: 5), at: 0.15) == .none)
+        #expect(tap(&engine, at: 0.2) == .none)
+        #expect(!engine.isWaitingForSecondTap)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.25) == .muteTapBegan)
+        #expect(tap(&engine, at: 0.35) == .muteTapEnded(toggle: false))
     }
 
     @Test func tapHeldTooLongDoesNothing() {
+        // Second tap held too long.
         var engine = GestureEngine()
-        #expect(tap(&engine, finger(0.95, 0.95), at: 0) == .muteTapBegan)
-        #expect(tap(&engine, finger(0.95, 0.95), at: 0.2) == .none)
-        #expect(tap(&engine, finger(0.95, 0.95), at: 0.32) == .none)
-        #expect(tap(&engine, at: 0.35) == .muteTapEnded(toggle: false))
+        goodFirstTap(&engine)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.45) == .none)
+        #expect(tap(&engine, at: 0.55) == .muteTapEnded(toggle: false))
+
+        // First tap held too long: the second can't complete a double tap.
+        var first = GestureEngine()
+        #expect(tap(&first, finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        #expect(tap(&first, at: 0.35) == .muteTapEnded(toggle: false))
+        #expect(tap(&first, finger(0.95, 0.95, id: 2), at: 0.45) == .muteTapBegan)
+        #expect(tap(&first, at: 0.5) == .muteTapEnded(toggle: false))
     }
 
     @Test func tapThatMovesTooFarDoesNothing() {
         var engine = GestureEngine()
-        #expect(tap(&engine, finger(0.95, 0.92), at: 0) == .muteTapBegan)
-        #expect(tap(&engine, finger(0.95, 0.96), at: 0.05) == .none)  // moved 0.04
+        goodFirstTap(&engine)
+        #expect(tap(&engine, finger(0.95, 0.92, id: 2), at: 0.2) == .muteTapBegan)
+        #expect(tap(&engine, finger(0.95, 0.96, id: 2), at: 0.25) == .none)  // moved 0.04
         // Coming back doesn't make it valid again.
-        #expect(tap(&engine, finger(0.95, 0.92), at: 0.1) == .none)
-        #expect(tap(&engine, at: 0.15) == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, finger(0.95, 0.92, id: 2), at: 0.3) == .none)
+        #expect(tap(&engine, at: 0.35) == .muteTapEnded(toggle: false))
     }
 
     @Test func tapWithTwoFingersDoesNothing() {
-        // A second finger at any point spoils the tap, even if it lifts first.
+        // A second finger during the second tap spoils it, even if it lifts first.
         var engine = GestureEngine()
-        #expect(tap(&engine, finger(0.95, 0.95), at: 0) == .muteTapBegan)
-        #expect(tap(&engine, finger(0.95, 0.95), finger(0.3, 0.3, id: 2), at: 0.05) == .none)
-        #expect(tap(&engine, finger(0.95, 0.95), at: 0.08) == .none)
-        #expect(tap(&engine, at: 0.1) == .muteTapEnded(toggle: false))
+        goodFirstTap(&engine)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), finger(0.3, 0.3, id: 3), at: 0.25) == .none)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.28) == .none)
+        #expect(tap(&engine, at: 0.3) == .muteTapEnded(toggle: false))
 
         // Two fingers landing together never start a tap.
         var both = GestureEngine()
@@ -733,26 +809,203 @@ struct GestureEngineTests {
         #expect(tap(&engine, at: 0.1) == .none)
         #expect(!engine.isTrackingMuteTap)
 
-        // Command released before the lift: no toggle.
+        // Command released during the second tap: no toggle.
         var released = GestureEngine()
-        #expect(tap(&released, finger(0.95, 0.95), at: 0) == .muteTapBegan)
-        #expect(tap(&released, finger(0.95, 0.95), at: 0.05, command: false) == .none)
-        #expect(tap(&released, at: 0.1) == .muteTapEnded(toggle: false))
+        goodFirstTap(&released)
+        #expect(tap(&released, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
+        #expect(tap(&released, finger(0.95, 0.95, id: 2), at: 0.25, command: false) == .none)
+        #expect(tap(&released, at: 0.3) == .muteTapEnded(toggle: false))
     }
 
     @Test func tapIsDroppedIfTouchDataStops() {
         var engine = GestureEngine()
-        #expect(tap(&engine, finger(0.95, 0.95), at: 0) == .muteTapBegan)
-        #expect(engine.tick(now: 0.2, commandHeld: true) == .none)
-        #expect(engine.tick(now: 0.4, commandHeld: true) == .muteTapEnded(toggle: false))
-        #expect(tap(&engine, at: 0.45) == .none)
+        goodFirstTap(&engine)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
+        #expect(engine.tick(now: 0.4, commandHeld: true) == .none)
+        #expect(engine.tick(now: 0.6, commandHeld: true) == .muteTapEnded(toggle: false))
+        #expect(tap(&engine, at: 0.65) == .none)
     }
 
     @Test func resetDuringTapNeverToggles() {
         var engine = GestureEngine()
-        #expect(tap(&engine, finger(0.95, 0.95), at: 0) == .muteTapBegan)
+        goodFirstTap(&engine)
+        #expect(tap(&engine, finger(0.95, 0.95, id: 2), at: 0.2) == .muteTapBegan)
         #expect(engine.reset() == .muteTapEnded(toggle: false))
-        #expect(tap(&engine, at: 0.1) == .none)
+        #expect(tap(&engine, at: 0.25) == .none)
+        #expect(!engine.isWaitingForSecondTap)
+    }
+
+    // MARK: Switching spaces
+
+    /// Feeds a timed frame with Command + Shift held (unless told otherwise). Volume and
+    /// brightness must never be read by a space swipe.
+    private func swipe(_ engine: inout GestureEngine, _ touches: TouchPoint..., at time: Double = 0,
+                       command: Bool = true, shift: Bool = true, controlOrOption: Bool = false)
+        -> GestureEngine.Action {
+        engine.process(TouchFrame(deviceID: 1, touches: touches), commandHeld: command,
+                       shiftHeld: shift, controlOrOptionHeld: controlOrOption, now: time,
+                       currentVolume: { Issue.record("volume read during a space swipe"); return 0.5 },
+                       currentBrightness: { Issue.record("brightness read during a space swipe"); return 0.5 })
+    }
+
+    @Test func swipeLeftAndRightSwitchSpaces() {
+        var left = GestureEngine()
+        #expect(swipe(&left, finger(0.5, 0.5)) == .spaceSwipeBegan)
+        #expect(left.shouldFreezePointer)
+        #expect(swipe(&left, finger(0.44, 0.5)) == .none)
+        #expect(swipe(&left, finger(0.37, 0.51)) == .switchSpace(.left))
+        #expect(swipe(&left) == .spaceSwipeEnded)
+        #expect(!left.shouldFreezePointer)
+
+        // The Sensitivity setting doesn't change the distance.
+        var right = GestureEngine()
+        right.sensitivity = 2.0
+        #expect(swipe(&right, finger(0.5, 0.5)) == .spaceSwipeBegan)
+        #expect(swipe(&right, finger(0.6, 0.5)) == .none)
+        #expect(swipe(&right, finger(0.63, 0.49)) == .switchSpace(.right))
+    }
+
+    @Test func tooShortSwipeDoesNothing() {
+        var engine = GestureEngine()
+        #expect(swipe(&engine, finger(0.5, 0.5)) == .spaceSwipeBegan)
+        #expect(swipe(&engine, finger(0.39, 0.5)) == .none)   // 0.11 of the width
+        #expect(swipe(&engine) == .spaceSwipeEnded)
+    }
+
+    @Test func mostlyVerticalSwipeGivesUpAndReleasesPointer() {
+        var engine = GestureEngine()
+        #expect(swipe(&engine, finger(0.5, 0.4)) == .spaceSwipeBegan)
+        // 0.1 of the height up is 0.062 of the width; 0.01 sideways.
+        #expect(swipe(&engine, finger(0.51, 0.5)) == .spaceSwipeEnded)
+        #expect(!engine.shouldFreezePointer)
+        // Nothing more until the finger lifts, even a big sideways move.
+        #expect(swipe(&engine, finger(0.8, 0.5)) == .none)
+        #expect(swipe(&engine) == .none)
+    }
+
+    @Test func diagonalSwipeNeedsTwiceAsMuchSideways() {
+        var engine = GestureEngine()
+        engine.padHeightToWidth = 0.5
+        #expect(swipe(&engine, finger(0.5, 0.3)) == .spaceSwipeBegan)
+        // 0.13 sideways, 0.16 * 0.5 = 0.08 up: only 1.6 times, so no switch yet.
+        #expect(swipe(&engine, finger(0.63, 0.46)) == .none)
+        // 0.2 sideways, 0.08 up: 2.5 times.
+        #expect(swipe(&engine, finger(0.7, 0.46)) == .switchSpace(.right))
+    }
+
+    @Test func swipeStartingOutsideTheCenterDoesNothing() {
+        for (x, y) in [(0.15, 0.5), (0.85, 0.5), (0.5, 0.15), (0.5, 0.8)] {
+            var engine = GestureEngine()
+            #expect(swipe(&engine, finger(x, y)) == .none)
+            #expect(swipe(&engine, finger(x - 0.14, y)) == .none)
+            #expect(!engine.isTrackingSpaceSwipe)
+        }
+        // The zone's own edges are inside it.
+        var edge = GestureEngine()
+        #expect(swipe(&edge, finger(0.2, 0.75)) == .spaceSwipeBegan)
+    }
+
+    @Test func swipeNeedsShiftAndCommandAtLanding() {
+        // Command only.
+        var noShift = GestureEngine()
+        #expect(swipe(&noShift, finger(0.5, 0.5), shift: false) == .none)
+        #expect(swipe(&noShift, finger(0.36, 0.5)) == .none)   // Shift pressed afterwards
+        #expect(!noShift.isTrackingSpaceSwipe)
+
+        // Shift only.
+        var noCommand = GestureEngine()
+        #expect(swipe(&noCommand, finger(0.5, 0.5), command: false) == .none)
+        #expect(swipe(&noCommand, finger(0.36, 0.5)) == .none)
+
+        // Control or Option as well.
+        var extra = GestureEngine()
+        #expect(swipe(&extra, finger(0.5, 0.5), controlOrOption: true) == .none)
+        #expect(!extra.isTrackingSpaceSwipe)
+    }
+
+    @Test func swipeEndsWhenAKeyChanges() {
+        for change in 0..<3 {
+            var engine = GestureEngine()
+            #expect(swipe(&engine, finger(0.5, 0.5)) == .spaceSwipeBegan)
+            let action = swipe(&engine, finger(0.36, 0.5), command: change != 0, shift: change != 1,
+                               controlOrOption: change == 2)
+            #expect(action == .spaceSwipeEnded)
+            // Pressing it again doesn't resume.
+            #expect(swipe(&engine, finger(0.2, 0.5)) == .none)
+        }
+        // Between frames, the watchdog's tick catches it.
+        var ticked = GestureEngine()
+        #expect(swipe(&ticked, finger(0.5, 0.5), at: 0) == .spaceSwipeBegan)
+        #expect(ticked.tick(now: 0.05, commandHeld: true, shiftHeld: true) == .none)
+        #expect(ticked.tick(now: 0.1, commandHeld: true, shiftHeld: false) == .spaceSwipeEnded)
+        // And when touch data stops for 0.3 s.
+        var stale = GestureEngine()
+        #expect(swipe(&stale, finger(0.5, 0.5), at: 0) == .spaceSwipeBegan)
+        #expect(stale.tick(now: 0.35, commandHeld: true, shiftHeld: true) == .spaceSwipeEnded)
+    }
+
+    @Test func secondFingerEndsSwipe() {
+        var engine = GestureEngine()
+        #expect(swipe(&engine, finger(0.5, 0.5)) == .spaceSwipeBegan)
+        #expect(swipe(&engine, finger(0.45, 0.5), finger(0.3, 0.3, id: 2)) == .spaceSwipeEnded)
+        #expect(swipe(&engine, finger(0.3, 0.5)) == .none)
+
+        var together = GestureEngine()
+        #expect(swipe(&together, finger(0.5, 0.5), finger(0.3, 0.3, id: 2)) == .none)
+    }
+
+    @Test func oneSpacePerSwipe() {
+        var engine = GestureEngine()
+        #expect(swipe(&engine, finger(0.6, 0.5)) == .spaceSwipeBegan)
+        #expect(swipe(&engine, finger(0.45, 0.5)) == .switchSpace(.left))
+        // Keeps going, even back and forth: nothing more, pointer still held.
+        for x in [0.3, 0.2, 0.5, 0.75] {
+            #expect(swipe(&engine, finger(x, 0.5)) == .none)
+        }
+        #expect(engine.shouldFreezePointer)
+        #expect(swipe(&engine) == .spaceSwipeEnded)
+
+        // Lift and swipe again: another space.
+        #expect(swipe(&engine, finger(0.6, 0.5, id: 2)) == .spaceSwipeBegan)
+        #expect(swipe(&engine, finger(0.45, 0.5, id: 2)) == .switchSpace(.left))
+    }
+
+    @Test func clickGivesUpTheSwipe() {
+        var engine = GestureEngine()
+        #expect(swipe(&engine, finger(0.5, 0.5)) == .spaceSwipeBegan)
+        #expect(engine.cancelSpaceSwipe() == .spaceSwipeEnded)
+        #expect(!engine.shouldFreezePointer)
+        #expect(swipe(&engine, finger(0.3, 0.5)) == .none)
+        #expect(engine.cancelSpaceSwipe() == .none)
+    }
+
+    @Test func swipeCrossingOtherAreasOnlySwitchesSpaces() {
+        var engine = GestureEngine()
+        var actions = [swipe(&engine, finger(0.7, 0.7))]
+        // Right, then on through the volume bar, the mute corner and the brightness bar.
+        for point in [finger(0.75, 0.7), finger(0.85, 0.72), finger(0.8, 0.95), finger(0.95, 0.95),
+                      finger(0.95, 0.5), finger(0.97, 0.2)] {
+            actions.append(swipe(&engine, point))
+        }
+        actions.append(swipe(&engine))
+        #expect(actions == [.spaceSwipeBegan, .none, .switchSpace(.right), .none, .none, .none, .none,
+                            .spaceSwipeEnded])
+
+        // And to the left, into the empty left side of the pad.
+        var left = GestureEngine()
+        #expect(swipe(&left, finger(0.25, 0.5)) == .spaceSwipeBegan)
+        #expect(swipe(&left, finger(0.05, 0.5)) == .switchSpace(.left))
+    }
+
+    @Test func spaceZoneDoesNotOverlapOtherAreas() {
+        for xi in 0...100 {
+            for yi in 0...100 {
+                let point = finger(Double(xi) / 100, Double(yi) / 100)
+                if GestureEngine.isInSpaceZone(point) {
+                    #expect(GestureEngine.area(for: point) == .spaceZone)
+                }
+            }
+        }
     }
 
     @Test func noCarryOverBetweenBarsWhenSwitchingWithCommandHeld() {

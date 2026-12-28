@@ -1,16 +1,17 @@
 # TrackpadVolume
 
 A small macOS menu bar app that turns the edges of your trackpad into volume and
-brightness sliders, with a mute button in the top-right corner.
+brightness sliders, with a mute button in the top-right corner, and lets you swipe in the
+middle to switch desktop spaces.
 
 ```
  ┌──────────────────────────────┬────────────┬──────┐
  │                              │ volume bar │ mute │  top 15%
  │                              └────────────┼──────┤
- │                                           │ bri- │
- │                                           │ ght- │
- │                                           │ ness │
- │                                           │      │
+ │         ┌──────────────────────────┐      │ bri- │
+ │         │      switch spaces       │      │ ght- │
+ │         │  (Command + Shift swipe) │      │ ness │
+ │         └──────────────────────────┘      │      │
  └───────────────────────────────────────────┴──────┘
                                  half way     90%
 ```
@@ -19,11 +20,17 @@ brightness sliders, with a mute button in the top-right corner.
   trackpad to just before the corner), and slide: right for louder, left for quieter.
 - **Brightness:** hold **Command**, put one finger on the right edge below the corner, and
   slide: up for brighter, down for dimmer.
-- **Mute:** hold **Command** and tap the top-right corner once to mute or unmute.
+- **Mute:** hold **Command** and double-tap the top-right corner to mute or unmute.
+  A single tap does nothing.
+- **Switch spaces:** hold **Command** and **Shift**, put one finger near the middle of the
+  trackpad, and swipe: left moves to the space on the left, right moves to the space on the
+  right. One swipe moves one space; lift and swipe again for another. It only changes which
+  desktop you're looking at and never moves a window.
 
-The three areas never overlap. Where your finger first lands decides what it does until you
+The areas never overlap. Where your finger first lands decides what it does until you
 lift it: a volume slide can run through the corner to the edge, and a brightness slide can
-run up through the corner to the top, without ever muting.
+run up through the corner to the top, without ever muting. A space swipe can cross any of
+the other areas and only switches spaces.
 
 Values glide in whole-percent steps, a small widget shows the level at the top of the
 screen, and the pointer stays hidden and still while you slide. Without Command, the
@@ -42,8 +49,12 @@ trackpad works normally.
 - Whichever slide you start keeps control until you lift your finger, so sliding from one
   area into another never changes the other setting.
 - Mute uses the output's own mute control, so unmuting returns to the same volume. Outputs
-  without one are set to 0% and put back on the next tap. The corner tap never Command-clicks
-  whatever is under the pointer (this needs the Accessibility permission).
+  without one are set to 0% and put back on the next double tap. The corner taps never
+  Command-click whatever is under the pointer (this needs the Accessibility permission).
+- Switching spaces uses your **Move left a space** and **Move right a space** shortcuts from
+  System Settings › Keyboard › Keyboard Shortcuts › Mission Control, whatever keys they're set
+  to. If one is turned off, the menu says so (the app never turns it on for you). At the
+  first or last space nothing happens. The Sensitivity setting doesn't affect this swipe.
 - Menu bar icon that shows the current volume, plus a menu with the output device,
   volume, brightness, an Enabled switch, a Sensitivity slider and live touch data.
 - Runs in the background with no Dock icon or window.
@@ -54,8 +65,9 @@ trackpad works normally.
 2. Allow the Accessibility permission when asked (see below).
 3. Hold Command, touch the top strip of the trackpad, and slide left or right to change
    the volume. Or touch the right edge and slide up or down to change the brightness. Or
-   tap the top-right corner to mute.
-4. Click the menu bar icon to change sensitivity, turn the gesture off, or quit.
+   double-tap the top-right corner to mute.
+4. Hold Command and Shift and swipe sideways in the middle of the trackpad to switch spaces.
+5. Click the menu bar icon to change sensitivity, turn the gestures off, or quit.
 
 ## Building
 
@@ -72,7 +84,8 @@ Unit tests for the gesture logic run with **⌘U**.
 ## Accessibility permission
 
 TrackpadVolume needs the **Accessibility** permission to keep the pointer still while you
-change the volume or brightness, and to stop the mute tap from also clicking. The first time it runs, macOS asks for it; you can also allow it in
+change the volume or brightness or switch spaces, to stop the mute taps from also clicking,
+and to send the space-switching shortcuts. The first time it runs, macOS asks for it; you can also allow it in
 **System Settings › Privacy & Security › Accessibility**. The app's menu shows whether
 the permission is granted. Volume and brightness control themselves work without it.
 
