@@ -46,17 +46,61 @@ nonisolated enum GestureConstants {
     // MARK: Space swipe
 
     // There's no start zone: a finger that lands with Command + Shift held starts a space
-    // swipe anywhere on the pad (edges and corners too). The keys held when it lands decide;
-    // the other gestures need Command without Shift.
+    // swipe or a scroll anywhere on the pad (edges and corners too). The keys held when it
+    // lands decide; the other gestures need Command without Shift.
 
-    /// Sideways travel (in trackpad widths) that switches one space.
+    /// Sideways travel (in trackpad widths, measured from where the finger landed) that
+    /// switches one space.
     static let spaceSwipeDistance: Double = 0.12
-    /// Sideways travel must be at least this many times the up-and-down travel (both in
-    /// trackpad widths) to switch.
-    static let spaceSwipeMinRatio: Double = 2.0
-    /// Once the finger has moved this far (in trackpad widths) and the movement is more up
-    /// and down than sideways, the swipe is given up and the pointer released.
-    static let spaceSwipeVerticalCheckDistance: Double = 0.03
+
+    // MARK: Command + Shift: scroll or space swipe
+
+    /// A Command + Shift touch is decided once the finger has moved this far (in trackpad
+    /// widths; up-and-down travel is scaled by the pad's height to width).
+    static let scrollDecideDistance: Double = 0.03
+    /// Then one direction must be at least this many times the other: mostly up and down
+    /// scrolls, mostly sideways switches spaces. Closer to diagonal keeps waiting.
+    static let scrollDecideRatio: Double = 1.5
+    /// Releasing Command or Shift this close (seconds) to lifting the finger still counts
+    /// as a normal lift, so the glide works.
+    static let scrollKeyReleaseGrace: Double = 0.08
+
+    // MARK: Scrolling feel (tune these after trying it)
+
+    /// Scroll distance in pixels for one trackpad width of finger travel at a Scroll speed
+    /// of 100%. Chosen to feel close to a normal two-finger scroll.
+    static let scrollPixelsPerWidth: Double = 1600
+    /// Range offered by the Scroll speed slider (multiplies the number above).
+    static let scrollSpeedRange: ClosedRange<Double> = 0.25...3.0
+    static let defaultScrollSpeed: Double = 1.0
+    /// The finger's path is replayed this far behind real time, so every screen frame falls
+    /// between two touch frames. Set from the measured touch frame rate (1.25 frame
+    /// intervals), kept within these limits (seconds).
+    static let scrollInputDelayFactor: Double = 1.25
+    static let scrollInputDelayMin: Double = 0.008
+    static let scrollInputDelayMax: Double = 0.018
+    /// Smoothing time constant (seconds). The page trails the finger by about this much
+    /// time on top of the delay above: 0.008 + at most 0.018 keeps it under 30 ms.
+    static let scrollSmoothingTime: Double = 0.008
+    /// Finger jitter filter (trackpad widths): a finger that moves less than this from where
+    /// it rests doesn't scroll at all.
+    static let scrollJitter: Double = 0.0012
+    /// The first part of a scroll eases in over this long (seconds).
+    static let scrollEaseInDuration: Double = 0.06
+    /// The glide's starting speed is measured over this much of the latest movement (seconds).
+    static let scrollVelocityWindow: Double = 0.07
+    /// The glide slows down with this time constant (seconds): after it, the speed has
+    /// dropped to about a third.
+    static let scrollGlideDecayTime: Double = 0.45
+    /// A lift glides only if the finger was moving at least this fast (trackpad widths per
+    /// second, about 2.5 cm/s), so a slow lift never glides.
+    static let scrollGlideMinFingerSpeed: Double = 0.15
+    /// The glide ends once it's slower than this (pixels per second).
+    static let scrollGlideStopSpeed: Double = 12
+    /// The glide never starts faster than this (pixels per second).
+    static let scrollGlideMaxSpeed: Double = 12000
+    /// The scroll ends once the page is this close (pixels) to where it should stop.
+    static let scrollSettleDistance: Double = 0.25
 
     // MARK: Media scrub
 
@@ -157,6 +201,7 @@ final class AppSettings {
         static let enabled = "enabled"
         static let showTouchData = "showTouchData"
         static let sensitivity = "sensitivity"
+        static let scrollSpeed = "scrollSpeed"
     }
 
     var isEnabled: Bool {
@@ -172,6 +217,11 @@ final class AppSettings {
         didSet { UserDefaults.standard.set(sensitivity, forKey: Keys.sensitivity) }
     }
 
+    /// Multiplies the Command + Shift scroll distance, chosen with the menu slider.
+    var scrollSpeed: Double {
+        didSet { UserDefaults.standard.set(scrollSpeed, forKey: Keys.scrollSpeed) }
+    }
+
     init() {
         let defaults = UserDefaults.standard
         isEnabled = defaults.object(forKey: Keys.enabled) as? Bool ?? true
@@ -180,5 +230,9 @@ final class AppSettings {
             ?? GestureConstants.defaultSensitivity
         let range = GestureConstants.sensitivityRange
         sensitivity = min(max(savedSensitivity, range.lowerBound), range.upperBound)
+        let savedScrollSpeed = defaults.object(forKey: Keys.scrollSpeed) as? Double
+            ?? GestureConstants.defaultScrollSpeed
+        let speeds = GestureConstants.scrollSpeedRange
+        scrollSpeed = min(max(savedScrollSpeed, speeds.lowerBound), speeds.upperBound)
     }
 }

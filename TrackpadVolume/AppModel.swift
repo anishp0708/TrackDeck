@@ -40,6 +40,12 @@ final class AppModel {
     /// Runs only while the queue is busy, for its 1-second timeout.
     @ObservationIgnored private var spaceQueueTimer: Timer?
     @ObservationIgnored private var spaceObservers: [NSObjectProtocol] = []
+    /// Sends the Command + Shift scroll from its own thread, in time with the screen.
+    @ObservationIgnored private let scroller = ScrollDriver()
+    /// System Settings › Trackpad › Natural scrolling, re-read whenever it changes.
+    @ObservationIgnored private var naturalScrolling = ScrollDirectionSetting.isNatural()
+    @ObservationIgnored private var scrollObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var glideStopMonitor: Any?
     @ObservationIgnored private let hud = VolumeHUD()
     @ObservationIgnored private var lastDisplayUpdate = Date.distantPast
     @ObservationIgnored private var watchdog: Timer?
@@ -63,6 +69,8 @@ final class AppModel {
             self?.endGestureNow()
         }
         trackpad.onFrame = { [weak self] frame in self?.handle(frame) }
+        // Scrolling gets every touch frame straight from the trackpad's thread.
+        trackpad.onFrameDirect = { [scroller] frame in scroller.noteFrame(frame) }
         trackpad.onReset = { [weak self] in self?.endGestureNow() }
         trackpad.start()
         // A track change mid-scrub cancels the jump.
@@ -80,6 +88,7 @@ final class AppModel {
         observeVolumeForIcon()
         refreshBrightnessWhenMenuOpens()
         observeSpaceChanges()
+        observeScrollStops()
     }
 
     /// Shows what the smoothers actually applied in the menu and the pill.
@@ -105,6 +114,8 @@ final class AppModel {
             MainActor.assumeIsolated {
                 self?.brightness.refresh()
                 self?.refreshSpaceShortcuts()
+                // In case the Natural scrolling notification was missed.
+                self?.naturalScrolling = ScrollDirectionSetting.isNatural()
             }
         }
         refreshSpaceShortcuts()
@@ -135,6 +146,29 @@ final class AppModel {
             Task { @MainActor in self.observeVolumeForIcon() }
         }
         icon.update(volume: state.0, muted: state.1, supported: state.2)
+    }
+
+    /// Stops a scroll's glide on a click, a key press or an app switch, and keeps the Natural
+    /// scrolling setting current. (A new touch stops the glide on the trackpad's thread.)
+    private func observeScrollStops() {
+        glideStopMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [scroller] _ in
+            scroller.stopGlide()
+        }
+        let activated = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [scroller] _ in
+            scroller.stopGlide()
+        }
+        let direction = DistributedNotificationCenter.default().addObserver(
+            forName: ScrollDirectionSetting.changedNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.naturalScrolling = ScrollDirectionSetting.isNatural()
+            }
+        }
+        scrollObservers = [activated, direction]
     }
 
     /// Called on quit: end everything and give the pointer back.
@@ -169,6 +203,11 @@ final class AppModel {
     var sensitivity: Double {
         get { settings.sensitivity }
         set { settings.sensitivity = newValue }
+    }
+
+    var scrollSpeed: Double {
+        get { settings.scrollSpeed }
+        set { settings.scrollSpeed = newValue }
     }
 
     // MARK: - Accessibility permission
@@ -322,6 +361,22 @@ final class AppModel {
             perform(spaceQueue.add(direction, now: Self.now))
         case .spaceSwipeEnded:
             pointer.release()
+        case .scrollBegan(let start):
+            // The pointer stays held (no click); the scroll goes to the window under it.
+            var scrollSettings = ScrollMotion.Settings()
+            scrollSettings.pixelsPerWidth = GestureConstants.scrollPixelsPerWidth * settings.scrollSpeed
+            scrollSettings.naturalScrolling = naturalScrolling
+            scrollSettings.padHeightToWidth = trackpad.heightToWidth(forDevice: start.deviceID)
+            scroller.begin(deviceID: start.deviceID, fingerID: start.fingerID, y: start.y,
+                           time: start.time, settings: scrollSettings)
+        case .scrollEnded(let lifted):
+            pointer.release()
+            if lifted {
+                // Usually already seen on the trackpad's thread; glides if it was quick.
+                scroller.fingerLifted()
+            } else {
+                scroller.stop()
+            }
         case .mediaScrubBegan(let display):
             pointer.freeze()
             hud.showMedia(display)
@@ -362,6 +417,7 @@ final class AppModel {
                                        object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.clearSpaceQueue()
+                self?.scroller.stop()
                 self?.media.stop()
             }
         }
@@ -424,6 +480,8 @@ final class AppModel {
     /// Ends any active gesture and always gives the pointer back.
     private func endGestureNow() {
         apply(engine.reset())
+        // Glide included.
+        scroller.stop()
         pointer.release()
         pointer.cancelClickGuard()
         stopWatchdog()

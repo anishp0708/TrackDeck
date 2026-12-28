@@ -3,7 +3,7 @@
 A small macOS menu bar app that adds trackpad gestures while you hold Command: the edges
 of your trackpad become volume and brightness sliders, the top-right corner becomes a
 play/pause button, the bottom edge scrubs through whatever media is playing, and adding
-Shift lets you swipe anywhere to switch desktop spaces.
+Shift lets you swipe sideways anywhere to switch desktop spaces, or up and down to scroll.
 
 ```
  With Command:
@@ -19,7 +19,8 @@ Shift lets you swipe anywhere to switch desktop spaces.
  └───────────────────────────────────────────┴──────┘
                                  half way     90%
 
- With Command + Shift: the whole trackpad switches spaces.
+ With Command + Shift, anywhere on the trackpad:
+   swipe sideways ← → to switch spaces, slide up and down ↑ ↓ to scroll.
 ```
 
 - **Volume:** hold **Command**, put one finger on the top strip (from the middle of the
@@ -31,13 +32,20 @@ Shift lets you swipe anywhere to switch desktop spaces.
   **Playing** or **Paused** once the app confirms it, "Play/Pause" if that can't be read,
   and "Nothing playing" (and does nothing) when there's nothing to play.
 - **Switch spaces:** hold **Command** and **Shift**, put one finger anywhere on the
-  trackpad (edges and corners too), and swipe: left moves to the space on the left, right
-  moves to the space on the right. One swipe moves one space; lift and swipe again for
+  trackpad (edges and corners too), and swipe sideways: left moves to the space on the left,
+  right moves to the space on the right. One swipe moves one space; lift and swipe again for
   another. It only changes which desktop you're looking at and never moves a window.
   Command + Shift + click still clicks normally.
   Quick swipes all count: swipe twice in a row and it moves two spaces by itself, one after
   the other, even if the first slide is still running. You don't need to let go of Command
   and Shift in between. A swipe the other way cancels one that's still waiting.
+- **Scroll:** hold **Command** and **Shift**, put one finger anywhere on the trackpad, and
+  slide up or down. Whatever is under the pointer scrolls, smoothly and following your
+  finger, in the direction set by **Natural scrolling** in System Settings › Trackpad. Lift
+  while still moving and it glides and slows down like a normal two-finger scroll; lift
+  slowly and it just stops. Touching the trackpad, clicking, pressing a key or switching
+  app stops the glide at once. The pointer stays still and nothing is clicked. Vertical
+  only; there's no widget on screen. Change how far it goes with **Scroll speed** in the menu.
 - **Scrub media:** hold **Command** (on its own, without Shift, Control or Option), put one
   finger on the bottom edge (from the left edge to just before the brightness bar), and
   slide: right to go forward, left to go back. The widget shows where you'll land, like
@@ -46,13 +54,20 @@ Shift lets you swipe anywhere to switch desktop spaces.
   second finger before lifting; the media stays where it was.
 
 The areas never overlap. Where your finger first lands, and which keys are held at that
-moment, decide what it does until you lift it. With Command + Shift, only a space swipe can
-start, wherever the finger lands; volume, brightness, scrubbing and play/pause need Command
-without Shift. Pressing or letting go of Shift partway never turns one gesture into another:
+moment, decide what it does until you lift it. With Command + Shift, only a space swipe or a
+scroll can start, wherever the finger lands; volume, brightness, scrubbing and play/pause
+need Command without Shift. A Command + Shift touch waits until the finger has moved a
+little (3% of the trackpad's width): mostly up and down is a scroll, mostly sideways is a
+space swipe, and close to diagonal keeps waiting until one way is clearly ahead (1.5 times
+the other). Once chosen it stays that way until you lift: a scroll that drifts sideways
+never switches spaces, and a space swipe that drifts up or down never scrolls. A scroll
+stops if you let go of Command or Shift (letting go just as you lift still glides), put
+down a second finger, or the touch data stops. Pressing or letting go of Shift partway never turns one gesture into another:
 Shift during a volume or brightness slide lets it carry on, and a corner double tap with
 Shift held (or Shift changing between the taps) does nothing. A volume slide can run through
 the corner to the edge, and a brightness slide can run up through the corner to the top,
-without ever playing or pausing. A space swipe can cross any area and only switches spaces,
+without ever playing or pausing. A space swipe or scroll can cross any area and only does
+its own job,
 and a media scrub can run into the brightness bar and up to about a third of the way up the
 pad and only scrubs.
 
@@ -89,6 +104,19 @@ trackpad works normally.
   a change isn't reported within 1.5 s, the waiting swipes are dropped so nothing gets
   stuck. They're also dropped on sleep, quit, turning the app off, or if you change space
   another way.
+- Scrolling sends pixel-based, continuous scroll events with the same began / changed /
+  ended and glide phases as a real trackpad, so apps treat it like one. They come from the
+  app's own event source with every modifier key cleared, so holding Command and Shift
+  doesn't turn the scroll sideways or into a zoom (checked in Safari, Chrome, Xcode, Finder
+  and Preview). It moves once per screen refresh (120 times a second on a 120 Hz screen),
+  from a background thread that gets the touch data straight from the trackpad: the finger's
+  path is replayed about 14 ms behind and lightly smoothed (about 8 ms), so the page stays
+  under 30 ms behind your finger and never moves in steps. A resting finger keeps the page
+  still. The glide starts at exactly the speed the page was moving, worked out from the last
+  70 ms of movement. Every number for this is in `GestureConstants` (Settings.swift), under
+  "Scrolling feel", for tuning. Scrolling stops, glide included, on sleep, quit, or turning
+  the app off, and always sends its "ended" event so no app is left mid-scroll. Normal
+  two-finger scrolling is untouched.
 - Scrubbing works with whatever macOS shows as "Now Playing" (Spotify, Music, a video in
   your browser, …), playing or paused. It starts from where the media is, so touching never
   makes it jump. A full slide across the trackpad covers the whole track, but at most 10
@@ -98,7 +126,8 @@ trackpad works normally.
   changed. If the track changes while you slide, the jump is cancelled. The Sensitivity
   setting doesn't affect scrubbing.
 - Menu bar icon that shows the current volume, plus a menu with the output device,
-  volume, brightness, an Enabled switch, a Sensitivity slider and live touch data.
+  volume, brightness, an Enabled switch, Sensitivity and Scroll speed sliders and live
+  touch data.
 - Runs in the background with no Dock icon or window.
 
 ## How to use
@@ -108,7 +137,8 @@ trackpad works normally.
 3. Hold Command, touch the top strip of the trackpad, and slide left or right to change
    the volume. Or touch the right edge and slide up or down to change the brightness. Or
    double-tap the top-right corner to play or pause.
-4. Hold Command and Shift and swipe sideways anywhere on the trackpad to switch spaces.
+4. Hold Command and Shift and swipe sideways anywhere on the trackpad to switch spaces, or
+   slide up and down to scroll.
 5. Hold Command and slide along the bottom edge to scrub through what's playing.
 6. Click the menu bar icon to change sensitivity, turn the gestures off, or quit.
 
@@ -128,9 +158,10 @@ Unit tests for the gesture logic run with **⌘U**.
 ## Accessibility permission
 
 TrackDeck needs the **Accessibility** permission to keep the pointer still while you
-change the volume or brightness or switch spaces, to stop the play/pause taps from also
-clicking, to send the space-switching shortcuts, and to press the Play/Pause key when the
-media helper isn't available. The first time it runs, macOS asks for it; you can also allow it in
+change the volume or brightness, switch spaces or scroll, to stop the play/pause taps from
+also clicking, to send the space-switching shortcuts and the scroll events, to notice a key
+press that should stop a glide, and to press the Play/Pause key when the media helper isn't
+available. The first time it runs, macOS asks for it; you can also allow it in
 **System Settings › Privacy & Security › Accessibility**. The app's menu shows whether
 the permission is granted. Volume and brightness control themselves work without it.
 

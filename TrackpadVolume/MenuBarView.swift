@@ -46,7 +46,7 @@ struct MenuBarView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         LabeledContent("Accessibility", value: "Not granted")
-                        Text("Needed to keep the pointer still while you use a gesture, to switch spaces, and for the Play/Pause key fallback.")
+                        Text("Needed to keep the pointer still while you use a gesture, to switch spaces, to scroll, and for the Play/Pause key fallback.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -64,6 +64,11 @@ struct MenuBarView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Sensitivity: \(sensitivityPerSwipe) per swipe")
                 Slider(value: $model.sensitivity, in: GestureConstants.sensitivityRange, step: 0.05)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Scroll speed: \(scrollSpeedText)")
+                Slider(value: $model.scrollSpeed, in: GestureConstants.scrollSpeedRange, step: 0.05)
             }
 
             Toggle("Show touch data", isOn: $model.showTouchData)
@@ -99,6 +104,11 @@ struct MenuBarView: View {
     private var sensitivityPerSwipe: String {
         let swipe = GestureConstants.sensitivityReferenceSwipe
         return (model.sensitivity * swipe).formatted(.percent.precision(.fractionLength(0)))
+    }
+
+    /// Command + Shift scroll speed, e.g. "100%" (100% feels like a normal two-finger scroll).
+    private var scrollSpeedText: String {
+        model.scrollSpeed.formatted(.percent.precision(.fractionLength(0)))
     }
 
     private var touchData: some View {

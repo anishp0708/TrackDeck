@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import IOKit
+import QuartzCore
 import Synchronization
 
 // MARK: - Plain touch data handed from the background thread to the app
@@ -18,6 +19,8 @@ nonisolated struct TouchFrame: Sendable, Equatable {
     var deviceID: Int
     /// Fingers that are actually touching (hovering or lifting fingers are excluded).
     var touches: [TouchPoint]
+    /// When the frame arrived, in CACurrentMediaTime seconds (the display link's clock).
+    var time: Double = 0
 }
 
 // MARK: - Background-thread hand-off
@@ -75,7 +78,8 @@ nonisolated private func contactFrameCallback(
                 y: Double(touch.normalized.position.y)))
         }
     }
-    TouchFrameRouter.shared.deliver(TouchFrame(deviceID: Int(bitPattern: device), touches: points))
+    TouchFrameRouter.shared.deliver(TouchFrame(deviceID: Int(bitPattern: device), touches: points,
+                                               time: CACurrentMediaTime()))
     return 0
 }
 
@@ -158,6 +162,9 @@ final class TrackpadReader {
     @ObservationIgnored var onFrame: ((TouchFrame) -> Void)?
     /// Called on the main actor whenever tracking stops or restarts, so any gesture can be ended.
     @ObservationIgnored var onReset: (() -> Void)?
+    /// Called on the trackpad's own background thread for every frame, before the main
+    /// thread sees it, so scrolling never waits for the main thread. Set before `start()`.
+    @ObservationIgnored var onFrameDirect: (@Sendable (TouchFrame) -> Void)?
 
     @ObservationIgnored private var api: MultitouchAPI?
     /// Strong reference to the device list while devices are running.
@@ -279,7 +286,9 @@ final class TrackpadReader {
     // MARK: Hand-off from the callback thread
 
     private func installRouter() {
+        let direct = onFrameDirect
         TouchFrameRouter.shared.setHandler { frame in
+            direct?(frame)
             // Hop to the main thread; the main queue keeps frames in order.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

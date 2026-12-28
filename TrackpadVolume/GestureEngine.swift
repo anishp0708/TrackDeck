@@ -45,6 +45,17 @@ nonisolated struct GestureEngine {
         case right
     }
 
+    /// Where a Command + Shift scroll starts: the finger and its position at the moment
+    /// scrolling was decided, so the page never jumps.
+    struct ScrollStart: Equatable, Sendable {
+        let deviceID: Int
+        let fingerID: Int
+        /// Finger height, 0 (near edge) ... 1 (top edge).
+        let y: Double
+        /// The touch frame's time (TouchFrame.time).
+        let time: Double
+    }
+
     /// What the caller should do after a frame. Values are 0...1.
     enum Action: Equatable {
         /// Nothing to do.
@@ -62,12 +73,19 @@ nonisolated struct GestureEngine {
         /// That finger lifted (or tracking stopped). `toggle` is true only when it completes
         /// a valid double tap, and is reported at most once per double tap.
         case playPauseTapEnded(toggle: Bool)
-        /// A finger landed in the space zone with Command + Shift held: hold the pointer.
+        /// A finger landed with Command + Shift held: hold the pointer. It becomes a space
+        /// swipe or a scroll once it has moved far enough to tell which.
         case spaceSwipeBegan
         /// Switch one space (at most once per swipe).
         case switchSpace(SpaceDirection)
-        /// The swipe is over or given up: give the pointer back.
+        /// The swipe is over or given up (and it never became a scroll): give the pointer back.
         case spaceSwipeEnded
+        /// The Command + Shift touch is mostly up and down: scroll from here. The pointer
+        /// stays held.
+        case scrollBegan(ScrollStart)
+        /// The scroll is over: give the pointer back. `lifted` is true when the finger lifted
+        /// (it may glide); false means stop at once.
+        case scrollEnded(lifted: Bool)
         /// A finger landed on the media bar with Command held: freeze the pointer and show
         /// the media pill.
         case mediaScrubBegan(MediaDisplay)
@@ -104,13 +122,18 @@ nonisolated struct GestureEngine {
         var stillValid = true
     }
 
-    /// A finger swiping in the space zone.
+    /// A finger that landed with Command + Shift held: a space swipe or a scroll.
     private struct SpaceSwipe {
         let deviceID: Int
         let fingerID: Int
         let start: TouchPoint
+        /// Decided once, then kept until the finger lifts.
+        var choice: CommandShiftChoice = .undecided
         /// Set once the space has been switched; nothing more happens until the finger lifts.
         var switched = false
+        /// While scrolling: when Command or Shift was released (the scroll stops unless the
+        /// finger lifts within scrollKeyReleaseGrace).
+        var keysReleasedAt: Double?
     }
 
     /// A finger scrubbing on the media bar.
@@ -196,8 +219,12 @@ nonisolated struct GestureEngine {
     /// True after a good first tap, while a second tap would still count.
     var isWaitingForSecondTap: Bool { firstTap != nil }
 
-    /// True while a space swipe is in progress (the pointer is held).
+    /// True while a Command + Shift touch (space swipe or scroll) is in progress (the
+    /// pointer is held).
     var isTrackingSpaceSwipe: Bool { spaceSwipe != nil }
+
+    /// True while a Command + Shift touch is scrolling.
+    var isScrolling: Bool { spaceSwipe?.choice == .scroll }
 
     /// True while a media scrub is in progress.
     var isTrackingMediaScrub: Bool { mediaScrub != nil }
@@ -506,46 +533,73 @@ nonisolated struct GestureEngine {
         }
     }
 
-    /// Watches a space swipe until it switches once, is given up, or ends.
+    /// Watches a Command + Shift touch: decides between a space swipe and a scroll, then
+    /// follows it until it lifts or is stopped.
     private mutating func processSpaceSwipe(_ frame: TouchFrame, commandHeld: Bool, shiftHeld: Bool,
                                             controlOrOptionHeld: Bool, now: Double) -> Action {
-        guard let swipe = spaceSwipe, frame.deviceID == swipe.deviceID else { return .none }
+        guard var swipe = spaceSwipe, frame.deviceID == swipe.deviceID else { return .none }
         lastFrameTime = now
+        let keysHeld = commandHeld && shiftHeld && !controlOrOptionHeld
+        let finger = frame.touches.first { $0.id == swipe.fingerID }
 
-        guard commandHeld, shiftHeld, !controlOrOptionHeld,
-              frame.touches.count == 1,
-              let finger = frame.touches.first,
-              finger.id == swipe.fingerID
-        else {
-            spaceSwipe = nil
-            return .spaceSwipeEnded
+        if swipe.choice == .scroll {
+            // The finger lifted (even with the keys just released): it may glide.
+            guard finger != nil else { return endSpaceSwipe(lifted: true) }
+            // A second finger stops the scroll.
+            guard frame.touches.count == 1 else { return endSpaceSwipe(lifted: false) }
+            if keysHeld {
+                swipe.keysReleasedAt = nil
+            } else {
+                // A key was released: stop, unless the finger lifts within the grace time.
+                let releasedAt = swipe.keysReleasedAt ?? now
+                swipe.keysReleasedAt = releasedAt
+                if now - releasedAt > GestureConstants.scrollKeyReleaseGrace {
+                    return endSpaceSwipe(lifted: false)
+                }
+            }
+            spaceSwipe = swipe
+            return .none
+        }
+
+        guard keysHeld, frame.touches.count == 1, let finger else {
+            return endSpaceSwipe(lifted: false)
         }
         guard !swipe.switched else { return .none }
 
-        // Compare sideways and up-and-down travel in the same units (trackpad widths).
-        let sideways = finger.x - swipe.start.x
-        let upDown = (finger.y - swipe.start.y) * padHeightToWidth
-        let moved = hypot(sideways, upDown)
-
-        if moved >= GestureConstants.spaceSwipeVerticalCheckDistance && abs(upDown) > abs(sideways) {
-            // Mostly up and down: give up and let the pointer go; this finger does nothing more.
-            spaceSwipe = nil
-            return .spaceSwipeEnded
+        if swipe.choice == .undecided {
+            swipe.choice = CommandShiftChoice.choose(from: swipe.start, to: finger,
+                                                     padHeightToWidth: padHeightToWidth)
+            spaceSwipe = swipe
+            if swipe.choice == .scroll {
+                // Scroll from where the finger is now, so the page doesn't jump.
+                return .scrollBegan(ScrollStart(deviceID: frame.deviceID, fingerID: finger.id,
+                                                y: finger.y, time: frame.time))
+            }
+            guard swipe.choice == .spaceSwipe else { return .none }
         }
-        if abs(sideways) >= GestureConstants.spaceSwipeDistance
-            && abs(sideways) >= GestureConstants.spaceSwipeMinRatio * abs(upDown) {
+
+        // A space swipe: switches once the finger is far enough sideways from where it
+        // landed, however much it drifts up or down. It never scrolls.
+        let sideways = finger.x - swipe.start.x
+        if abs(sideways) >= GestureConstants.spaceSwipeDistance {
             spaceSwipe?.switched = true
             return .switchSpace(sideways < 0 ? .left : .right)
         }
         return .none
     }
 
-    /// Gives up the space swipe at once (the user physically clicked). The finger does
-    /// nothing more until it lifts.
-    mutating func cancelSpaceSwipe() -> Action {
-        guard spaceSwipe != nil else { return .none }
+    /// Ends the Command + Shift touch. A scroll reports how it ended; anything else just
+    /// gives the pointer back.
+    private mutating func endSpaceSwipe(lifted: Bool) -> Action {
+        guard let swipe = spaceSwipe else { return .none }
         spaceSwipe = nil
-        return .spaceSwipeEnded
+        return swipe.choice == .scroll ? .scrollEnded(lifted: lifted) : .spaceSwipeEnded
+    }
+
+    /// Gives up the space swipe or scroll at once (the user physically clicked). The finger
+    /// does nothing more until it lifts.
+    mutating func cancelSpaceSwipe() -> Action {
+        endSpaceSwipe(lifted: false)
     }
 
     // MARK: - Media scrub
@@ -666,7 +720,8 @@ nonisolated struct GestureEngine {
     /// Safety check, called about 20 times a second while a slide, tap or swipe is in
     /// progress. Ends a slide if Command was released or touch data stopped arriving; drops
     /// a tap (without toggling) if touch data stopped; ends a space swipe if a key changed or
-    /// touch data stopped.
+    /// touch data stopped, and a scroll if touch data stopped or a key stayed released for
+    /// longer than the grace time.
     mutating func tick(now: Double, commandHeld: Bool, shiftHeld: Bool = false,
                        controlOrOptionHeld: Bool = false) -> Action {
         if !commandHeld {
@@ -683,12 +738,21 @@ nonisolated struct GestureEngine {
             // Command released or touch data stopped before the lift: cancel, no jump.
             return stale || !commandHeld ? cancelMediaScrub() : .none
         }
-        if spaceSwipe != nil {
-            if stale || !commandHeld || !shiftHeld || controlOrOptionHeld {
-                spaceSwipe = nil
-                return .spaceSwipeEnded
+        if let swipe = spaceSwipe {
+            if stale { return endSpaceSwipe(lifted: false) }
+            let keysHeld = commandHeld && shiftHeld && !controlOrOptionHeld
+            guard swipe.choice == .scroll else {
+                return keysHeld ? .none : endSpaceSwipe(lifted: false)
             }
-            return .none
+            // Scrolling: a released key stops it once the grace time has passed without a lift.
+            if keysHeld {
+                spaceSwipe?.keysReleasedAt = nil
+                return .none
+            }
+            let releasedAt = swipe.keysReleasedAt ?? now
+            spaceSwipe?.keysReleasedAt = releasedAt
+            return now - releasedAt > GestureConstants.scrollKeyReleaseGrace
+                ? endSpaceSwipe(lifted: false) : .none
         }
         if cornerTap != nil {
             if stale {
@@ -715,8 +779,7 @@ nonisolated struct GestureEngine {
             return cancelMediaScrub()
         }
         if spaceSwipe != nil {
-            spaceSwipe = nil
-            return .spaceSwipeEnded
+            return endSpaceSwipe(lifted: false)
         }
         if cornerTap != nil {
             cornerTap = nil

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import TrackpadVolume
@@ -479,6 +480,8 @@ struct GestureEngineTests {
                 Issue.record("a brightness slide must never trigger play/pause")
             case .spaceSwipeBegan, .switchSpace, .spaceSwipeEnded:
                 Issue.record("a brightness slide must never switch spaces")
+            case .scrollBegan, .scrollEnded:
+                Issue.record("a brightness slide must never scroll")
             case .mediaScrubBegan, .mediaScrubMoved, .mediaScrubEnded:
                 Issue.record("a brightness slide must never scrub media")
             case .none:
@@ -875,25 +878,26 @@ struct GestureEngineTests {
         #expect(swipe(&engine) == .spaceSwipeEnded)
     }
 
-    @Test func mostlyVerticalSwipeGivesUpAndReleasesPointer() {
+    @Test func mostlyVerticalMoveScrollsAndHoldsThePointer() {
         var engine = GestureEngine()
         #expect(swipe(&engine, finger(0.5, 0.4)) == .spaceSwipeBegan)
-        // 0.1 of the height up is 0.062 of the width; 0.01 sideways.
-        #expect(swipe(&engine, finger(0.51, 0.5)) == .spaceSwipeEnded)
-        #expect(!engine.shouldFreezePointer)
-        // Nothing more until the finger lifts, even a big sideways move.
+        // 0.1 of the height up is 0.062 of the width; 0.01 sideways: a scroll, from here.
+        #expect(swipe(&engine, TouchPoint(id: 1, x: 0.51, y: 0.5), at: 0.05)
+                == .scrollBegan(.init(deviceID: 1, fingerID: 1, y: 0.5, time: 0)))
+        #expect(engine.isScrolling && engine.shouldFreezePointer)
+        // Then a big sideways move never switches spaces.
         #expect(swipe(&engine, finger(0.8, 0.5)) == .none)
-        #expect(swipe(&engine) == .none)
+        #expect(swipe(&engine) == .scrollEnded(lifted: true))
+        #expect(!engine.shouldFreezePointer)
     }
 
-    @Test func diagonalSwipeNeedsTwiceAsMuchSideways() {
+    @Test func diagonalSwipeSwitchesOnceSidewaysIsClear() {
         var engine = GestureEngine()
         engine.padHeightToWidth = 0.5
         #expect(swipe(&engine, finger(0.5, 0.3)) == .spaceSwipeBegan)
-        // 0.13 sideways, 0.16 * 0.5 = 0.08 up: only 1.6 times, so no switch yet.
-        #expect(swipe(&engine, finger(0.63, 0.46)) == .none)
-        // 0.2 sideways, 0.08 up: 2.5 times.
-        #expect(swipe(&engine, finger(0.7, 0.46)) == .switchSpace(.right))
+        // 0.13 sideways, 0.16 * 0.5 = 0.08 up: 1.6 times, so it's a space swipe, and far
+        // enough sideways to switch.
+        #expect(swipe(&engine, finger(0.63, 0.46)) == .switchSpace(.right))
     }
 
     @Test func swipeStartsAnywhereIncludingEdgesAndCorners() {
@@ -1930,10 +1934,11 @@ struct KeysDecideTests {
             })
     }
 
-    /// True if the action belongs to a gesture other than the space swipe.
+    /// True if the action belongs to a gesture other than the Command + Shift space swipe
+    /// or scroll.
     private func isOtherGesture(_ action: GestureEngine.Action) -> Bool {
         switch action {
-        case .none, .spaceSwipeBegan, .switchSpace, .spaceSwipeEnded: false
+        case .none, .spaceSwipeBegan, .switchSpace, .spaceSwipeEnded, .scrollBegan, .scrollEnded: false
         default: true
         }
     }
@@ -2094,5 +2099,460 @@ struct KeysDecideTests {
         #expect(feed(&swiped, at: 0.2, shift: true) == .spaceSwipeEnded)
         #expect(feed(&swiped, finger(0.95, 0.95, id: 3), at: 0.25, shift: false) == .playPauseTapBegan)
         #expect(feed(&swiped, at: 0.3, shift: false) == .playPauseTapEnded(toggle: false))
+    }
+}
+
+// MARK: - Command + Shift: scroll or space swipe
+
+struct CommandShiftScrollTests {
+    private func finger(_ x: Double, _ y: Double, id: Int = 1) -> TouchPoint {
+        TouchPoint(id: id, x: x, y: y)
+    }
+
+    /// Feeds a frame with Command + Shift held (unless told otherwise). Volume, brightness and
+    /// media must never be read.
+    private func feed(_ engine: inout GestureEngine, _ touches: TouchPoint..., at time: Double = 0,
+                      command: Bool = true, shift: Bool = true, controlOrOption: Bool = false)
+        -> GestureEngine.Action {
+        engine.process(TouchFrame(deviceID: 1, touches: touches, time: time), commandHeld: command,
+                       shiftHeld: shift, controlOrOptionHeld: controlOrOption, now: time,
+                       currentVolume: { Issue.record("volume read"); return 0.5 },
+                       currentBrightness: { Issue.record("brightness read"); return 0.5 },
+                       currentMedia: { Issue.record("media read"); return .nothingPlaying })
+    }
+
+    /// Lands at (x, y) at time 0 and moves up 0.1 of the height at 0.05 s: a scroll.
+    private func scrolling(from x: Double = 0.5, _ y: Double = 0.4) -> GestureEngine {
+        var engine = GestureEngine()
+        _ = feed(&engine, finger(x, y), at: 0)
+        _ = feed(&engine, finger(x, y + 0.1), at: 0.05)
+        return engine
+    }
+
+    // MARK: Choosing
+
+    @Test func upAndDownScrollLeftAndRightSwitch() {
+        let start = finger(0.5, 0.5)
+        let h = 0.62
+        #expect(CommandShiftChoice.choose(from: start, to: finger(0.5, 0.56), padHeightToWidth: h) == .scroll)
+        #expect(CommandShiftChoice.choose(from: start, to: finger(0.5, 0.44), padHeightToWidth: h) == .scroll)
+        #expect(CommandShiftChoice.choose(from: start, to: finger(0.46, 0.5), padHeightToWidth: h) == .spaceSwipe)
+        #expect(CommandShiftChoice.choose(from: start, to: finger(0.54, 0.5), padHeightToWidth: h) == .spaceSwipe)
+
+        // In the engine: up and down begin a scroll from where the finger is then.
+        for (to, name) in [(0.56, "up"), (0.44, "down")] {
+            var engine = GestureEngine()
+            #expect(feed(&engine, finger(0.5, 0.5), at: 0) == .spaceSwipeBegan)
+            #expect(feed(&engine, finger(0.5, to), at: 0.04)
+                    == .scrollBegan(.init(deviceID: 1, fingerID: 1, y: to, time: 0.04)), "\(name)")
+        }
+        // Left and right are space swipes, and switch as before.
+        for (to, direction) in [(0.36, GestureEngine.SpaceDirection.left), (0.64, .right)] {
+            var engine = GestureEngine()
+            #expect(feed(&engine, finger(0.5, 0.5)) == .spaceSwipeBegan)
+            #expect(feed(&engine, finger(0.5 + (to - 0.5) / 3, 0.5)) == .none)
+            #expect(!engine.isScrolling)
+            #expect(feed(&engine, finger(to, 0.5)) == .switchSpace(direction))
+        }
+    }
+
+    @Test func nothingIsDecidedBeforeTheFingerMovesFarEnough() {
+        let start = finger(0.5, 0.5)
+        // 0.029 of the width sideways: too short.
+        #expect(CommandShiftChoice.choose(from: start, to: finger(0.529, 0.5), padHeightToWidth: 0.62) == .undecided)
+        // Up and down is corrected for the pad's height: 0.045 of the height is only 0.028
+        // of the width, 0.05 of the height is 0.031.
+        #expect(CommandShiftChoice.choose(from: start, to: finger(0.5, 0.545), padHeightToWidth: 0.62) == .undecided)
+        #expect(CommandShiftChoice.choose(from: start, to: finger(0.5, 0.55), padHeightToWidth: 0.62) == .scroll)
+    }
+
+    @Test func nearlyDiagonalWaitsUntilOneWayIsClear() {
+        let start = finger(0.5, 0.5)
+        // Equal both ways (0.04 sideways, 0.04 up in widths): keep waiting.
+        #expect(CommandShiftChoice.choose(from: start, to: finger(0.54, 0.5 + 0.04 / 0.62), padHeightToWidth: 0.62) == .undecided)
+        // 1.4 times: still waiting. Just over 1.5 times: decided.
+        #expect(CommandShiftChoice.choose(from: start, to: finger(0.5 + 0.04, 0.5 + 0.056 / 0.62), padHeightToWidth: 0.62) == .undecided)
+        #expect(CommandShiftChoice.choose(from: start, to: finger(0.5 + 0.04, 0.5 + 0.0605 / 0.62), padHeightToWidth: 0.62) == .scroll)
+        #expect(CommandShiftChoice.choose(from: start, to: finger(0.5 + 0.0605, 0.5 + 0.04 / 0.62), padHeightToWidth: 0.62) == .spaceSwipe)
+
+        // In the engine: diagonal first, then clearly up.
+        var engine = GestureEngine()
+        #expect(feed(&engine, finger(0.5, 0.5), at: 0) == .spaceSwipeBegan)
+        #expect(feed(&engine, finger(0.54, 0.5 + 0.04 / 0.62), at: 0.03) == .none)
+        #expect(!engine.isScrolling)
+        #expect(feed(&engine, finger(0.54, 0.65), at: 0.06)
+                == .scrollBegan(.init(deviceID: 1, fingerID: 1, y: 0.65, time: 0.06)))
+        // And diagonal first, then clearly sideways.
+        var sideways = GestureEngine()
+        _ = feed(&sideways, finger(0.5, 0.5))
+        #expect(feed(&sideways, finger(0.54, 0.5 + 0.04 / 0.62)) == .none)
+        #expect(feed(&sideways, finger(0.66, 0.5 + 0.04 / 0.62)) == .switchSpace(.right))
+    }
+
+    @Test func aScrollThatDriftsSidewaysNeverSwitchesSpaces() {
+        var engine = scrolling()
+        var actions: [GestureEngine.Action] = []
+        for x in [0.6, 0.75, 0.9, 0.2, 0.0] {
+            actions.append(feed(&engine, finger(x, 0.5), at: 0.1))
+        }
+        #expect(actions.allSatisfy { $0 == .none })
+        #expect(engine.isScrolling)
+        #expect(feed(&engine, at: 0.2) == .scrollEnded(lifted: true))
+    }
+
+    @Test func aSpaceSwipeThatDriftsUpOrDownNeverScrolls() {
+        var engine = GestureEngine()
+        _ = feed(&engine, finger(0.5, 0.5))
+        #expect(feed(&engine, finger(0.45, 0.5)) == .none)   // decided: sideways
+        // Wanders up and down a lot, then reaches the switching distance.
+        #expect(feed(&engine, finger(0.43, 0.9)) == .none)
+        #expect(feed(&engine, finger(0.42, 0.1)) == .none)
+        #expect(!engine.isScrolling)
+        #expect(feed(&engine, finger(0.37, 0.2)) == .switchSpace(.left))
+        #expect(feed(&engine, finger(0.37, 0.9)) == .none)
+        #expect(feed(&engine) == .spaceSwipeEnded)
+    }
+
+    @Test func scrollStartsOnEveryAreaAndNothingElseHappens() {
+        // Volume bar, brightness bar, timeline strip and play/pause corner.
+        for (name, x, y, up) in [("volume bar", 0.7, 0.9, false), ("brightness bar", 0.95, 0.5, true),
+                                 ("timeline strip", 0.3, 0.05, true), ("play/pause corner", 0.95, 0.95, false)] {
+            var engine = GestureEngine()
+            let to = up ? y + 0.08 : y - 0.08
+            #expect(feed(&engine, finger(x, y), at: 0) == .spaceSwipeBegan, "\(name)")
+            #expect(feed(&engine, finger(x, to), at: 0.05)
+                    == .scrollBegan(.init(deviceID: 1, fingerID: 1, y: to, time: 0.05)), "\(name)")
+            #expect(feed(&engine, finger(x, y), at: 0.1) == .none, "\(name)")
+            #expect(feed(&engine, at: 0.15) == .scrollEnded(lifted: true), "\(name)")
+            #expect(!engine.isActive && !engine.isTrackingMediaScrub && !engine.isTrackingPlayPauseTap, "\(name)")
+        }
+    }
+
+    // MARK: Stopping
+
+    @Test func releasingAKeyStopsTheScrollAfterTheGraceTime() {
+        for (command, shift, other) in [(false, true, false), (true, false, false), (true, true, true)] {
+            var engine = scrolling()
+            // Released at 0.1: still scrolling within the grace time...
+            #expect(feed(&engine, finger(0.5, 0.55), at: 0.1, command: command, shift: shift, controlOrOption: other) == .none)
+            #expect(feed(&engine, finger(0.5, 0.56), at: 0.15, command: command, shift: shift, controlOrOption: other) == .none)
+            // ...then stopped (no glide).
+            #expect(feed(&engine, finger(0.5, 0.57), at: 0.19, command: command, shift: shift, controlOrOption: other)
+                    == .scrollEnded(lifted: false))
+            #expect(!engine.shouldFreezePointer)
+            // Holding the keys again doesn't bring it back.
+            #expect(feed(&engine, finger(0.5, 0.6), at: 0.2) == .none)
+        }
+        // Between touch frames, the watchdog's tick stops it too.
+        var ticked = scrolling()
+        #expect(ticked.tick(now: 0.1, commandHeld: true, shiftHeld: false) == .none)
+        #expect(ticked.tick(now: 0.2, commandHeld: true, shiftHeld: false) == .scrollEnded(lifted: false))
+    }
+
+    @Test func releasingTheKeysAsTheFingerLiftsStillGlides() {
+        // The keys go up a moment before the finger.
+        var engine = scrolling()
+        #expect(feed(&engine, finger(0.5, 0.6), at: 0.1, command: false, shift: false) == .none)
+        #expect(feed(&engine, at: 0.12, command: false, shift: false) == .scrollEnded(lifted: true))
+        // The same, seen by the watchdog first.
+        var ticked = scrolling()
+        #expect(ticked.tick(now: 0.1, commandHeld: false, shiftHeld: false) == .none)
+        #expect(feed(&ticked, at: 0.13, command: false, shift: false) == .scrollEnded(lifted: true))
+        // Released and pressed again quickly: carries on.
+        var again = scrolling()
+        _ = feed(&again, finger(0.5, 0.55), at: 0.1, shift: false)
+        #expect(feed(&again, finger(0.5, 0.56), at: 0.15) == .none)
+        #expect(feed(&again, finger(0.5, 0.57), at: 0.3) == .none)
+        #expect(again.isScrolling)
+    }
+
+    @Test func otherWaysOfStopping() {
+        // A second finger.
+        var second = scrolling()
+        #expect(feed(&second, finger(0.5, 0.55), finger(0.2, 0.2, id: 2), at: 0.1) == .scrollEnded(lifted: false))
+        // Touch data stops for 0.3 s.
+        var stale = scrolling()
+        #expect(stale.tick(now: 0.3, commandHeld: true, shiftHeld: true) == .none)
+        #expect(stale.tick(now: 0.36, commandHeld: true, shiftHeld: true) == .scrollEnded(lifted: false))
+        // A physical click (Command + Shift + click).
+        var clicked = scrolling()
+        #expect(clicked.cancelSpaceSwipe() == .scrollEnded(lifted: false))
+        #expect(feed(&clicked, finger(0.5, 0.7), at: 0.1) == .none)
+        // Sleep, quit, or the app turned off.
+        var reset = scrolling()
+        #expect(reset.reset() == .scrollEnded(lifted: false))
+        #expect(!reset.shouldFreezePointer)
+    }
+}
+
+// MARK: - Scroll motion
+
+struct ScrollMotionTests {
+    private struct Frame {
+        let time: Double
+        let events: [ScrollMotion.Event]
+        let position: Double
+        var pixels: Int { events.reduce(0) { $0 + $1.pixels } }
+    }
+
+    private struct Run {
+        var frames: [Frame]
+        var motion: ScrollMotion
+        var events: [ScrollMotion.Event] { frames.flatMap(\.events) }
+        var total: Int { events.reduce(0) { $0 + $1.pixels } }
+        var phases: [ScrollMotion.Phase] { events.map(\.phase) }
+        /// The page's speed (pixels per second) over each frame.
+        func speed(at index: Int) -> Double {
+            (frames[index].position - frames[index - 1].position) / (frames[index].time - frames[index - 1].time)
+        }
+    }
+
+    /// Plays a made-up finger: `y(t)` up the pad, touch frames at `touchHz`, screen frames at
+    /// `hz`, lifting at `liftAt` (nil: stays down). Scrolling is decided at time 0.
+    private func run(hz: Double = 120, touchHz: Double = 90, liftAt: Double? = nil, until end: Double = 4,
+                     settings: ScrollMotion.Settings = ScrollMotion.Settings(),
+                     y: (Double) -> Double) -> Run {
+        var motion = ScrollMotion(settings: settings, anchorY: y(0), anchorTime: 0)
+        var frames: [Frame] = []
+        var touchIndex = 1
+        var lifted = false
+        var index = 1
+        while !motion.isFinished {
+            let time = Double(index) / hz
+            guard time <= end else { break }
+            index += 1
+            while Double(touchIndex) / touchHz <= time {
+                let touchTime = Double(touchIndex) / touchHz
+                touchIndex += 1
+                if let liftAt, touchTime >= liftAt {
+                    if !lifted {
+                        lifted = true
+                        _ = motion.handle(TouchFrame(deviceID: 1, touches: [], time: touchTime), deviceID: 1, fingerID: 1)
+                    }
+                } else {
+                    let point = TouchPoint(id: 1, x: 0.5, y: y(touchTime))
+                    _ = motion.handle(TouchFrame(deviceID: 1, touches: [point], time: touchTime), deviceID: 1, fingerID: 1)
+                }
+            }
+            let events = motion.frame(at: time)
+            frames.append(Frame(time: time, events: events, position: motion.renderedPosition))
+        }
+        return Run(frames: frames, motion: motion)
+    }
+
+    /// Same settings as the app, with the delay a 90 Hz trackpad gets.
+    private var settings: ScrollMotion.Settings {
+        var settings = ScrollMotion.Settings()
+        settings.inputDelay = 1.25 / 90
+        return settings
+    }
+
+    // MARK: Smoothness
+
+    @Test func leftoverPixelsAddUpToTheRightTotal() {
+        // About 0.4 px per frame: most frames carry a fraction.
+        let slow = run(liftAt: 1.5, settings: settings) { 0.3 + 0.05 * $0 }
+        #expect(slow.motion.isFinished)
+        // Nothing lost or gained: every pixel sent adds up to the finished path.
+        #expect(slow.total == slow.motion.sentPixels)
+        #expect(abs(Double(slow.total) - slow.motion.fingerPathPosition) <= 0.5)
+        #expect(abs(slow.motion.fingerPathPosition) > 70)
+        // Never more than half a pixel behind or ahead, and never a 2-pixel step.
+        var sent = 0
+        for frame in slow.frames {
+            sent += frame.pixels
+            #expect(abs(Double(sent) - frame.position) <= 0.5 + 1e-9)
+            #expect(abs(frame.pixels) <= 1)
+        }
+        // Evenly spread: no gap between pixels longer than 4 frames in the steady part.
+        let moving = slow.frames.enumerated().filter { $0.element.pixels != 0 && $0.element.time > 0.2 && $0.element.time < 1.4 }
+        for (previous, next) in zip(moving, moving.dropFirst()) {
+            #expect(next.offset - previous.offset <= 4)
+        }
+    }
+
+    @Test func aStillFingerSendsNothing() {
+        // A resting finger that wobbles a little, as real fingers do.
+        let still = run(liftAt: 1.0, settings: settings) {
+            0.5 + 0.0005 * sin($0 * 977) + 0.0003 * sin($0 * 331)
+        }
+        #expect(still.events.isEmpty)
+        #expect(still.motion.isFinished)
+    }
+
+    @Test func sameMotionAt60And120Hz() {
+        func path(_ t: Double) -> Double { 0.3 + 0.4 * (1 - cos(min(t, 0.5) * .pi * 2)) / 2 }
+        for lift in [0.6, 0.35] {   // a slow lift, and a fast one that glides
+            let at60 = run(hz: 60, liftAt: lift, settings: settings, y: path)
+            let at120 = run(hz: 120, liftAt: lift, settings: settings, y: path)
+            #expect(at60.total == at120.total, "lift at \(lift)")
+            // At every 60 Hz frame, both have the page in the same place (within a pixel).
+            for (index, frame) in at60.frames.enumerated() where 2 * index + 1 < at120.frames.count {
+                #expect(abs(frame.position - at120.frames[2 * index + 1].position) < 1.0, "lift \(lift) at \(frame.time)")
+            }
+        }
+    }
+
+    @Test func glideStartsAtTheSpeedOfTheScroll() throws {
+        // A steady 0.8 of the height per second, lifted while moving.
+        let swipe = run(liftAt: 0.4, settings: settings) { 0.2 + 0.8 * $0 }
+        let liftFrame = try #require(swipe.frames.firstIndex { $0.events.contains { $0.phase == .ended } })
+        let before = swipe.speed(at: liftFrame - 1)
+        let after = swipe.speed(at: liftFrame + 1)
+        let fingerSpeed = 0.8 * 0.62 * GestureConstants.scrollPixelsPerWidth
+        #expect(abs(before / -fingerSpeed - 1) < 0.02)
+        #expect(abs(after / before - 1) < 0.02)
+        // From frame to frame around the lift, the speed never changes by more than 2%.
+        for index in (liftFrame - 3)...(liftFrame + 6) {
+            #expect(abs(swipe.speed(at: index + 1) / swipe.speed(at: index) - 1) < 0.02)
+        }
+        // Whole pixels: the glide's first event is within a pixel of the last scroll event.
+        let lastChange = try #require(swipe.events.last { $0.phase == .changed })
+        let firstGlide = try #require(swipe.events.first { $0.phase == .momentumBegan })
+        #expect(abs(firstGlide.pixels - lastChange.pixels) <= 1)
+    }
+
+    @Test func fastLiftGlidesAndSlowsDownToAStop() throws {
+        let flick = run(liftAt: 0.25, settings: settings) { 0.2 + 1.5 * $0 }
+        #expect(flick.motion.isFinished)
+        let phases = flick.phases
+        #expect(phases.first == .began)
+        #expect(phases.filter { $0 == .ended }.count == 1)
+        #expect(phases.contains(.momentumBegan) && phases.last == .momentumEnded)
+        let endIndex = try #require(phases.firstIndex(of: .ended))
+        // Everything after "ended" is the glide, and it goes on past where the finger stopped.
+        #expect(phases[(endIndex + 1)...].allSatisfy { [.momentumBegan, .momentumChanged, .momentumEnded].contains($0) })
+        #expect(Double(-flick.total) > -flick.motion.fingerPathPosition + 200)
+        // It slows down steadily: the speed never rises during the glide.
+        let glideFrames = flick.frames.indices.filter { index in
+            flick.frames[index].events.contains { $0.phase == .momentumChanged }
+        }
+        for (a, b) in zip(glideFrames, glideFrames.dropFirst()) where b == a + 1 {
+            #expect(abs(flick.speed(at: b)) <= abs(flick.speed(at: a)) + 1e-6)
+        }
+    }
+
+    @Test func slowLiftDoesNotGlide() {
+        // Moves, comes to rest, then lifts.
+        let rested = run(liftAt: 0.6, settings: settings) { 0.2 + 0.8 * min($0, 0.3) }
+        #expect(rested.motion.isFinished)
+        #expect(!rested.phases.contains(.momentumBegan))
+        #expect(rested.phases.last == .ended)
+        // Lifting while creeping slowly doesn't glide either.
+        let creeping = run(liftAt: 0.6, settings: settings) { 0.2 + 0.15 * $0 }
+        #expect(!creeping.phases.contains(.momentumBegan))
+        #expect(creeping.phases.last == .ended)
+    }
+
+    @Test func easesIntoTheFirstPixels() {
+        let swipe = run(liftAt: 0.5, settings: settings) { 0.2 + 0.8 * $0 }
+        let moving = swipe.frames.map { abs($0.pixels) }.filter { $0 > 0 }
+        // Steady speed is about 6.6 px per frame; the first few are smaller and rising.
+        #expect(moving.first ?? 99 <= 2)
+        #expect(Array(moving.prefix(4)) == moving.prefix(4).sorted())
+        #expect(moving[10] >= 6)
+    }
+
+    @Test func followsNaturalScrollingBothWays() {
+        var natural = settings
+        natural.naturalScrolling = true
+        var classic = settings
+        classic.naturalScrolling = false
+        // Finger up the pad.
+        let up = run(liftAt: 0.3, settings: natural) { 0.3 + 0.3 * min($0, 0.25) }
+        let upClassic = run(liftAt: 0.3, settings: classic) { 0.3 + 0.3 * min($0, 0.25) }
+        #expect(!up.events.isEmpty && up.events.allSatisfy { $0.pixels <= 0 })
+        #expect(!upClassic.events.isEmpty && upClassic.events.allSatisfy { $0.pixels >= 0 })
+        #expect(up.total == -upClassic.total)
+        // Finger down the pad: the other way round.
+        let down = run(liftAt: 0.3, settings: natural) { 0.7 - 0.3 * min($0, 0.25) }
+        #expect(down.events.allSatisfy { $0.pixels >= 0 } && down.total > 0)
+    }
+
+    // MARK: Stopping
+
+    @Test func stoppingAlwaysSendsTheMatchingEnd() {
+        // While the finger is down: "ended".
+        var scrolling = ScrollMotion(settings: settings, anchorY: 0.3, anchorTime: 0)
+        var events: [ScrollMotion.Event] = []
+        for step in 1...20 {
+            _ = scrolling.handle(TouchFrame(deviceID: 1, touches: [TouchPoint(id: 1, x: 0.5, y: 0.3 + Double(step) * 0.01)],
+                                            time: Double(step) / 90), deviceID: 1, fingerID: 1)
+            events += scrolling.frame(at: Double(step) / 90 + 0.005)
+        }
+        #expect(events.first?.phase == .began)
+        #expect(scrolling.stopAfterLift().isEmpty)   // a key press doesn't stop a finger that's down
+        #expect(scrolling.stop() == [ScrollMotion.Event(phase: .ended, pixels: 0)])
+        #expect(scrolling.isFinished && scrolling.stop().isEmpty && scrolling.frame(at: 1).isEmpty)
+
+        // Before anything moved: nothing to end.
+        var untouched = ScrollMotion(settings: settings, anchorY: 0.3, anchorTime: 0)
+        #expect(untouched.stop().isEmpty)
+
+        // During the glide: "momentum ended".
+        var gliding = ScrollMotion(settings: settings, anchorY: 0.3, anchorTime: 0)
+        for step in 1...20 {
+            _ = gliding.handle(TouchFrame(deviceID: 1, touches: [TouchPoint(id: 1, x: 0.5, y: 0.3 + Double(step) * 0.015)],
+                                          time: Double(step) / 90), deviceID: 1, fingerID: 1)
+            _ = gliding.frame(at: Double(step) / 90 + 0.005)
+        }
+        _ = gliding.handle(TouchFrame(deviceID: 1, touches: [], time: 21.0 / 90), deviceID: 1, fingerID: 1)
+        #expect(gliding.stage == .gliding)
+        var glideEvents: [ScrollMotion.Event] = []
+        for step in 1...10 { glideEvents += gliding.frame(at: 21.0 / 90 + Double(step) / 120) }
+        #expect(glideEvents.contains { $0.phase == .momentumBegan })
+        // A new touch on the trackpad stops it at once.
+        let touched = gliding.handle(TouchFrame(deviceID: 2, touches: [TouchPoint(id: 7, x: 0.1, y: 0.1)], time: 0.4),
+                                     deviceID: 1, fingerID: 1)
+        #expect(touched == [ScrollMotion.Event(phase: .momentumEnded, pixels: 0)])
+        #expect(gliding.isFinished)
+    }
+
+    @Test func secondFingerOrMissingTouchDataStops() {
+        let path = { (step: Int) in TouchPoint(id: 1, x: 0.5, y: 0.3 + Double(step) * 0.01) }
+        var second = ScrollMotion(settings: settings, anchorY: 0.3, anchorTime: 0)
+        for step in 1...10 {
+            _ = second.handle(TouchFrame(deviceID: 1, touches: [path(step)], time: Double(step) / 90), deviceID: 1, fingerID: 1)
+            _ = second.frame(at: Double(step) / 90 + 0.005)
+        }
+        let stopped = second.handle(TouchFrame(deviceID: 1, touches: [path(11), TouchPoint(id: 2, x: 0.2, y: 0.2)],
+                                               time: 11.0 / 90), deviceID: 1, fingerID: 1)
+        #expect(stopped == [ScrollMotion.Event(phase: .ended, pixels: 0)])
+
+        var stale = ScrollMotion(settings: settings, anchorY: 0.3, anchorTime: 0)
+        for step in 1...10 {
+            _ = stale.handle(TouchFrame(deviceID: 1, touches: [path(step)], time: Double(step) / 90), deviceID: 1, fingerID: 1)
+            _ = stale.frame(at: Double(step) / 90 + 0.005)
+        }
+        // Frames keep coming from the screen, but no touch data for 0.3 s.
+        var late: [ScrollMotion.Event] = []
+        for step in 1...40 { late += stale.frame(at: 10.0 / 90 + Double(step) / 120) }
+        #expect(late.last == ScrollMotion.Event(phase: .ended, pixels: 0))
+        #expect(stale.isFinished)
+
+        // Frames from another trackpad don't move it.
+        var other = ScrollMotion(settings: settings, anchorY: 0.3, anchorTime: 0)
+        _ = other.handle(TouchFrame(deviceID: 2, touches: [TouchPoint(id: 1, x: 0.5, y: 0.9)], time: 0.01), deviceID: 1, fingerID: 1)
+        #expect(other.fingerPathPosition == 0 && other.stage == .following)
+    }
+
+    // MARK: The events sent
+
+    @Test func eventsArePixelBasedContinuousAndCarryNoModifierKeys() throws {
+        let source = CGEventSource(stateID: .privateState)
+        let cases: [(ScrollMotion.Phase, Int64, Int64)] = [
+            (.began, 1, 0), (.changed, 2, 0), (.ended, 4, 0),
+            (.momentumBegan, 0, 1), (.momentumChanged, 0, 2), (.momentumEnded, 0, 3),
+        ]
+        for (phase, scrollPhase, momentumPhase) in cases {
+            let event = try #require(ScrollDriver.makeEvent(ScrollMotion.Event(phase: phase, pixels: -7), source: source))
+            #expect(event.type == .scrollWheel)
+            #expect(event.flags.intersection([.maskCommand, .maskShift, .maskControl, .maskAlternate]).isEmpty)
+            #expect(event.getIntegerValueField(.scrollWheelEventIsContinuous) == 1)
+            #expect(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == -7)
+            #expect(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == 0)
+            #expect(event.getIntegerValueField(.scrollWheelEventScrollPhase) == scrollPhase, "\(phase)")
+            #expect(event.getIntegerValueField(.scrollWheelEventMomentumPhase) == momentumPhase, "\(phase)")
+        }
     }
 }
