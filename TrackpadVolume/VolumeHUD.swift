@@ -5,13 +5,19 @@ import SwiftUI
 @MainActor
 @Observable
 final class VolumeHUDState {
-    /// Whether the pill shows volume or brightness.
+    /// Whether the pill shows volume or brightness, or the media position.
+    var showsMedia = false
+    /// Whether the level pill shows volume or brightness.
     var kind: GestureEngine.Kind = .volume
     /// The value shown, 0...1.
     var value: Double = 0
     /// Volume only.
     var muted = false
     var supported = true
+    /// Media only: the position and length in seconds, or the message shown instead.
+    var mediaPosition: Double = 0
+    var mediaDuration: Double = 0
+    var mediaMessage: String?
 }
 
 /// A slim pill at the top of the screen showing the volume or brightness while it's being
@@ -22,6 +28,8 @@ final class VolumeHUDState {
 @MainActor
 final class VolumeHUD {
     static let size = CGSize(width: 220, height: 36)
+    /// The media pill is wider, to fit times like "1:02:10 / 2:05:00".
+    static let mediaSize = CGSize(width: 320, height: 36)
     /// Gap between the menu bar (or notch) and the pill.
     private static let topMargin: CGFloat = 8
     private static let fadeInDuration: TimeInterval = 0.15
@@ -44,11 +52,45 @@ final class VolumeHUD {
         hideWorkItem?.cancel()
         hideWorkItem = nil
 
+        state.showsMedia = false
         state.kind = kind
         state.supported = value != nil
         state.value = value ?? 0
         state.muted = muted
+        present()
+    }
 
+    /// Shows the media pill: the position, or why there's nothing to scrub.
+    func showMedia(_ display: GestureEngine.MediaDisplay) {
+        showGeneration += 1
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
+
+        state.showsMedia = true
+        switch display {
+        case .position(let position, let duration):
+            state.mediaMessage = nil
+            state.mediaPosition = position
+            state.mediaDuration = duration
+        case .nothingPlaying:
+            state.mediaMessage = "Nothing playing"
+        case .cantSkip:
+            state.mediaMessage = "Can't skip this"
+        case .unavailable:
+            state.mediaMessage = "Media control unavailable"
+        }
+        present()
+    }
+
+    /// Moves the media pill's position (only while it's showing a position).
+    func updateMedia(position: Double, duration: Double) {
+        guard isVisible, state.showsMedia, state.mediaMessage == nil else { return }
+        state.mediaPosition = position
+        state.mediaDuration = duration
+    }
+
+    /// Puts the panel up (or keeps it up) at the right size, fading in.
+    private func present() {
         let panel = panel ?? makePanel()
         self.panel = panel
         position(panel)
@@ -67,7 +109,7 @@ final class VolumeHUD {
     /// Updates the displayed value live (only while visible, and only for the kind being
     /// shown, so a late volume update can't appear on the brightness pill or vice versa).
     func update(_ kind: GestureEngine.Kind, value: Double, muted: Bool = false) {
-        guard isVisible, state.supported, state.kind == kind else { return }
+        guard isVisible, !state.showsMedia, state.supported, state.kind == kind else { return }
         state.value = value
         state.muted = muted
     }
@@ -126,6 +168,7 @@ final class VolumeHUD {
 
     /// Centers the pill just below the menu bar and notch on the screen with the pointer.
     private func position(_ panel: NSPanel) {
+        let size = state.showsMedia ? Self.mediaSize : Self.size
         let mouse = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
                 ?? NSScreen.main else { return }
@@ -133,17 +176,49 @@ final class VolumeHUD {
         let menuBarHeight = frame.maxY - screen.visibleFrame.maxY
         let topInset = max(menuBarHeight, screen.safeAreaInsets.top)
         let origin = CGPoint(
-            x: (frame.midX - Self.size.width / 2).rounded(),
-            y: (frame.maxY - topInset - Self.topMargin - Self.size.height).rounded())
-        panel.setFrame(NSRect(origin: origin, size: Self.size), display: false)
+            x: (frame.midX - size.width / 2).rounded(),
+            y: (frame.maxY - topInset - Self.topMargin - size.height).rounded())
+        panel.setFrame(NSRect(origin: origin, size: size), display: false)
     }
 }
 
-/// The pill's content: speaker or sun icon, thin level bar, and the percent.
+/// The pill's content: speaker or sun icon, thin level bar, and the percent; or for media,
+/// a play icon, the position bar and the time.
 private struct VolumeHUDView: View {
     let state: VolumeHUDState
 
     var body: some View {
+        if state.showsMedia {
+            mediaBody
+        } else {
+            levelBody
+        }
+    }
+
+    private var mediaBody: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "play.fill")
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 22)
+
+            if let message = state.mediaMessage {
+                Text(message)
+                    .font(.system(size: 13, weight: .medium))
+                Spacer(minLength: 0)
+            } else {
+                LevelBar(value: state.mediaDuration > 0 ? state.mediaPosition / state.mediaDuration : 0)
+                    .frame(height: 4)
+                Text(MediaTimeText.text(position: state.mediaPosition, duration: state.mediaDuration))
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(width: VolumeHUD.mediaSize.width, height: VolumeHUD.mediaSize.height)
+        .glassEffect(.regular, in: .capsule)
+    }
+
+    private var levelBody: some View {
         HStack(spacing: 10) {
             Image(systemName: iconName)
                 .font(.system(size: 14, weight: .medium))

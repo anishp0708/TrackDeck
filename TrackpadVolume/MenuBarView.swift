@@ -24,6 +24,11 @@ struct MenuBarView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            if model.media.isUnavailable {
+                Label("Media control unavailable", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+
             if !model.disabledSpaceShortcuts.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(spaceShortcutProblem, systemImage: "exclamationmark.triangle")

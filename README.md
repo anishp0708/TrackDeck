@@ -1,8 +1,9 @@
 # TrackpadVolume
 
 A small macOS menu bar app that turns the edges of your trackpad into volume and
-brightness sliders, with a mute button in the top-right corner, and lets you swipe in the
-middle to switch desktop spaces.
+brightness sliders, with a mute button in the top-right corner, lets you swipe in the
+middle to switch desktop spaces, and lets you scrub through whatever media is playing along
+the bottom edge.
 
 ```
  ┌──────────────────────────────┬────────────┬──────┐
@@ -12,6 +13,8 @@ middle to switch desktop spaces.
  │         │      switch spaces       │      │ ght- │
  │         │  (Command + Shift swipe) │      │ ness │
  │         └──────────────────────────┘      │      │
+ ├───────────────────────────────────────────┤      │
+ │        scrub media (Command, slide)       │      │  bottom 15%
  └───────────────────────────────────────────┴──────┘
                                  half way     90%
 ```
@@ -30,11 +33,18 @@ middle to switch desktop spaces.
   Quick swipes all count: swipe twice in a row and it moves two spaces by itself, one after
   the other, even if the first slide is still running. You don't need to let go of Command
   and Shift in between. A swipe the other way cancels one that's still waiting.
+- **Scrub media:** hold **Command** (on its own, without Shift, Control or Option), put one
+  finger on the bottom edge (from the left edge to just before the brightness bar), and
+  slide: right to go forward, left to go back. The widget shows where you'll land, like
+  `1:24 / 3:50`; the media only jumps once, when you lift your finger. Lift and slide again
+  while still holding Command to keep going. To cancel, let go of Command or put down a
+  second finger before lifting; the media stays where it was.
 
 The areas never overlap. Where your finger first lands decides what it does until you
 lift it: a volume slide can run through the corner to the edge, and a brightness slide can
 run up through the corner to the top, without ever muting. A space swipe can cross any of
-the other areas and only switches spaces.
+the other areas and only switches spaces, and a media scrub can run into the brightness bar
+and up to about a third of the way up the pad and only scrubs.
 
 Values glide in whole-percent steps, a small widget shows the level at the top of the
 screen, and the pointer stays hidden and still while you slide. Without Command, the
@@ -64,6 +74,14 @@ trackpad works normally.
   a change isn't reported within 1.5 s, the waiting swipes are dropped so nothing gets
   stuck. They're also dropped on sleep, quit, turning the app off, or if you change space
   another way.
+- Scrubbing works with whatever macOS shows as "Now Playing" (Spotify, Music, a video in
+  your browser, …), playing or paused. It starts from where the media is, so touching never
+  makes it jump. A full slide across the trackpad covers the whole track, but at most 10
+  minutes, so long videos stay precise. It never jumps past 1 second before the end. If
+  nothing is playing the widget says "Nothing playing"; for live streams, media without a
+  length, or media that doesn't allow skipping it says "Can't skip this"; and nothing is
+  changed. If the track changes while you slide, the jump is cancelled. The Sensitivity
+  setting doesn't affect scrubbing.
 - Menu bar icon that shows the current volume, plus a menu with the output device,
   volume, brightness, an Enabled switch, a Sensitivity slider and live touch data.
 - Runs in the background with no Dock icon or window.
@@ -76,7 +94,8 @@ trackpad works normally.
    the volume. Or touch the right edge and slide up or down to change the brightness. Or
    double-tap the top-right corner to mute.
 4. Hold Command and Shift and swipe sideways in the middle of the trackpad to switch spaces.
-5. Click the menu bar icon to change sensitivity, turn the gestures off, or quit.
+5. Hold Command and slide along the bottom edge to scrub through what's playing.
+6. Click the menu bar icon to change sensitivity, turn the gestures off, or quit.
 
 ## Building
 
@@ -105,6 +124,17 @@ the permission is granted. Volume and brightness control themselves work without
   background app uses a private WindowServer setting. All are loaded at runtime, and the app
   keeps working (with reduced features) if they're unavailable. Because
   of this, and because App Sandbox is off, the app is not suitable for the Mac App Store.
+- Knowing what's playing and jumping within it uses
+  [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) by Jonas van den Berg
+  and contributors (BSD 3-Clause License), pinned to commit
+  `9e9dcbe4f05e322a35e818c256b3e960c3a74f28`. Its source is in `MediaRemoteAdapter/`, with its
+  `LICENSE`; Xcode builds it as a framework that's signed with the app and shipped inside it,
+  licence included. The app runs it with the system's `/usr/bin/perl` (that's how it's allowed
+  to reach macOS's private MediaRemote framework): one background process that reports
+  changes, plus a short one for each jump. It's stopped on quit, sleep, or when the app is
+  turned off, and a small wrapper stops it even if the app crashes. If it fails, it isn't
+  restarted; the menu shows "Media control unavailable" and the other gestures keep working.
+  A macOS update could break it.
 - Some outputs (for example many HDMI displays) have no software volume control; the app
   shows this instead of changing anything. Likewise, brightness only works on the built-in
   display; with the lid closed the widget shows "No brightness control".

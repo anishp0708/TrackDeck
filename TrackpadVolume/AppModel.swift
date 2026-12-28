@@ -11,6 +11,8 @@ final class AppModel {
     let volume = VolumeController()
     let brightness = BrightnessController()
     let trackpad = TrackpadReader()
+    /// What's playing, and jumping within it.
+    let media = MediaController()
     /// The live menu bar icon.
     let icon = MenuBarIcon()
 
@@ -65,6 +67,12 @@ final class AppModel {
         trackpad.onFrame = { [weak self] frame in self?.handle(frame) }
         trackpad.onReset = { [weak self] in self?.endGestureNow() }
         trackpad.start()
+        // A track change mid-scrub cancels the jump.
+        media.onTrackChange = { [weak self] trackID in
+            guard let self else { return }
+            self.apply(self.engine.mediaTrackChanged(to: trackID))
+        }
+        if settings.isEnabled { media.start() }
         setUpPointerFreeze()
         observeVolumeForIcon()
         refreshBrightnessWhenMenuOpens()
@@ -139,6 +147,8 @@ final class AppModel {
     func shutdown() {
         clearSpaceQueue()
         endGestureNow()
+        // Leave no perl process behind.
+        media.stopForQuit()
         trackpad.stop()
         pointer.release()
     }
@@ -147,9 +157,12 @@ final class AppModel {
         get { settings.isEnabled }
         set {
             settings.isEnabled = newValue
-            if !newValue {
+            if newValue {
+                media.start()
+            } else {
                 clearSpaceQueue()
                 endGestureNow()
+                media.stop()
             }
         }
     }
@@ -249,6 +262,9 @@ final class AppModel {
             let reading = brightness.readForGesture()
             self.brightnessDisplay = reading?.display
             return reading?.value
+        } currentMedia: { [media] in
+            // Called once, when a scrub starts. Uses the stream's last report; no process runs.
+            media.gestureStart()
         }
         apply(action)
         // Put the pointer back on every touch frame while frozen, in case macOS moved it
@@ -313,6 +329,23 @@ final class AppModel {
             perform(spaceQueue.add(direction, now: Self.now))
         case .spaceSwipeEnded:
             pointer.release()
+        case .mediaScrubBegan(let display):
+            pointer.freeze()
+            hud.showMedia(display)
+            startWatchdog()
+        case .mediaScrubMoved(let position, let duration):
+            // Only the pill moves while sliding.
+            hud.updateMedia(position: position, duration: duration)
+        case .mediaScrubEnded(let seek):
+            pointer.release()
+            if let seek, media.seek(seek) {
+                // Jumped (in the background): the pill keeps showing the new position.
+            } else if let now = media.currentPosition() {
+                // Cancelled, didn't move, or the track changed: show where it really is.
+                hud.updateMedia(position: now.position, duration: now.duration)
+            }
+            hud.scheduleHide()
+            stopWatchdog()
         }
         // Belt and braces: whenever no gesture is active, the pointer is free.
         if !engine.shouldFreezePointer {
@@ -336,9 +369,18 @@ final class AppModel {
                                        object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.clearSpaceQueue()
+                self?.media.stop()
             }
         }
-        spaceObservers = [changed, sleep]
+        let wake = center.addObserver(forName: NSWorkspace.didWakeNotification,
+                                      object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // Started again after sleep (unless the app is off or the adapter failed).
+                guard let self, self.settings.isEnabled else { return }
+                self.media.start()
+            }
+        }
+        spaceObservers = [changed, sleep, wake]
     }
 
     /// Carries out what the queue asks for, and keeps its timer running only while needed.
@@ -448,7 +490,7 @@ final class AppModel {
                           controlOrOptionHeld: keys.controlOrOption))
         pointer.expireClickGuardIfDone()
         if !engine.isActive && !engine.isTrackingMuteTap && !engine.isTrackingSpaceSwipe
-            && !pointer.isGuardingClicks {
+            && !engine.isTrackingMediaScrub && !pointer.isGuardingClicks {
             stopWatchdog()
         }
     }

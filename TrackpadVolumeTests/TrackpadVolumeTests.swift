@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import TrackpadVolume
 
@@ -478,6 +479,8 @@ struct GestureEngineTests {
                 Issue.record("a brightness slide must never trigger mute")
             case .spaceSwipeBegan, .switchSpace, .spaceSwipeEnded:
                 Issue.record("a brightness slide must never switch spaces")
+            case .mediaScrubBegan, .mediaScrubMoved, .mediaScrubEnded:
+                Issue.record("a brightness slide must never scrub media")
             case .none:
                 break
             }
@@ -569,6 +572,7 @@ struct GestureEngineTests {
                     GestureEngine.area(for: point) == .muteCorner,
                     GestureEngine.isInBrightnessStartZone(point),
                     GestureEngine.isInSpaceZone(point),
+                    GestureEngine.isInMediaStartZone(point),
                 ].filter { $0 }.count
                 #expect(memberships <= 1)
             }
@@ -1271,5 +1275,480 @@ struct SpaceSwitchQueueTests {
         #expect(queue.activeSpaceDidChange(now: 0.9) == .none)      // someone else's change
         #expect(queue.isIdle)
         #expect(queue.tick(now: 1.0) == .none)
+    }
+}
+
+// MARK: - Media scrub
+
+struct MediaScrubTests {
+    /// A 3:50 song, 1:00 in, playing.
+    private let song = MediaTrack(trackID: "song", position: 60, duration: 230, rate: 1)
+
+    private func finger(_ x: Double, _ y: Double, id: Int = 1) -> TouchPoint {
+        TouchPoint(id: id, x: x, y: y)
+    }
+
+    /// Feeds a frame with Command held (unless told otherwise). Volume and brightness must
+    /// never be read during a scrub.
+    private func scrub(_ engine: inout GestureEngine, _ touches: TouchPoint..., at time: Double = 0,
+                       command: Bool = true, shift: Bool = false, controlOrOption: Bool = false,
+                       media: MediaStart? = nil, device: Int = 1) -> GestureEngine.Action {
+        let reading = media ?? .seekable(song)
+        return engine.process(TouchFrame(deviceID: device, touches: touches), commandHeld: command,
+                              shiftHeld: shift, controlOrOptionHeld: controlOrOption, now: time,
+                              currentVolume: { Issue.record("volume read during a media scrub"); return 0.5 },
+                              currentBrightness: { Issue.record("brightness read during a media scrub"); return 0.5 },
+                              currentMedia: { reading })
+    }
+
+    private func seekTarget(_ action: GestureEngine.Action) -> Double? {
+        if case .mediaScrubEnded(let seek) = action { return seek?.position }
+        return nil
+    }
+
+    // MARK: Zone
+
+    @Test func zoneAndItsBorders() {
+        let cases: [(Double, Double, GestureEngine.Area?)] = [
+            (0.0, 0.0, .mediaBar),          // bottom-left corner
+            (0.5, 0.15, .mediaBar),         // top border belongs to the media bar
+            (0.0, 0.15, .mediaBar),
+            (0.8999, 0.0, .mediaBar),       // right up against the brightness bar
+            (0.8999, 0.15, .mediaBar),
+            (0.90, 0.0, .brightnessBar),    // the brightness bar keeps x >= 0.90
+            (0.90, 0.15, .brightnessBar),
+            (0.5, 0.1501, nil),             // just above
+            (0.1, 0.2, nil),
+        ]
+        for (x, y, expected) in cases {
+            #expect(GestureEngine.area(for: finger(x, y)) == expected, "(\(x), \(y))")
+        }
+        // Built from the shared border, and clear of the space zone.
+        #expect(GestureConstants.mediaZoneMaxX == GestureConstants.rightEdgeMinX)
+        #expect(GestureConstants.mediaZoneMaxY < GestureConstants.spaceZoneMinY)
+
+        // Never overlaps another area.
+        for xi in 0...200 {
+            for yi in 0...200 {
+                let point = finger(Double(xi) / 200, Double(yi) / 200)
+                if GestureEngine.isInMediaStartZone(point) {
+                    #expect(!GestureEngine.isInStartZone(point))
+                    #expect(!GestureEngine.isInBrightnessStartZone(point))
+                    #expect(!GestureEngine.isInSpaceZone(point))
+                    #expect(GestureEngine.area(for: point) != .muteCorner)
+                }
+            }
+        }
+    }
+
+    @Test func startsOnTheBorderButNotJustOutside() {
+        var onBorder = GestureEngine()
+        #expect(scrub(&onBorder, finger(0.8999, 0.15)) == .mediaScrubBegan(.position(60, duration: 230)))
+        var above = GestureEngine()
+        #expect(scrub(&above, finger(0.5, 0.16)) == .none)
+        #expect(!above.isTrackingMediaScrub)
+    }
+
+    @Test func needsCommandWithoutOtherModifiers() {
+        var noCommand = GestureEngine()
+        #expect(scrub(&noCommand, finger(0.5, 0.1), command: false) == .none)
+        var shift = GestureEngine()
+        #expect(scrub(&shift, finger(0.5, 0.1), shift: true) == .none)
+        var control = GestureEngine()
+        #expect(scrub(&control, finger(0.5, 0.1), controlOrOption: true) == .none)
+        #expect(!shift.isTrackingMediaScrub && !control.isTrackingMediaScrub && !noCommand.isTrackingMediaScrub)
+    }
+
+    // MARK: Moving
+
+    @Test func touchingNeverJumps() {
+        var engine = GestureEngine()
+        #expect(scrub(&engine, finger(0.5, 0.1)) == .mediaScrubBegan(.position(60, duration: 230)))
+        // Within the dead zone: nothing moves.
+        #expect(scrub(&engine, finger(0.505, 0.1)) == .none)
+        #expect(scrub(&engine, finger(0.497, 0.11)) == .none)
+        #expect(scrub(&engine) == .mediaScrubEnded(seek: nil))
+    }
+
+    @Test func slideRightGoesForwardAndLeftGoesBack() {
+        // Media shorter than 10 minutes: a full width covers its whole length (230 s).
+        var forward = GestureEngine()
+        _ = scrub(&forward, finger(0.5, 0.1))
+        #expect(scrub(&forward, finger(0.6, 0.1)) == .mediaScrubMoved(position: 83, duration: 230))
+        #expect(seekTarget(scrub(&forward)) == 83)
+
+        var back = GestureEngine()
+        _ = scrub(&back, finger(0.5, 0.1))
+        #expect(scrub(&back, finger(0.4, 0.1)) == .mediaScrubMoved(position: 37, duration: 230))
+        #expect(seekTarget(scrub(&back)) == 37)
+    }
+
+    @Test func jumpsOnlyOnceOnLift() {
+        var engine = GestureEngine()
+        var actions = [scrub(&engine, finger(0.2, 0.05))]
+        for x in stride(from: 0.22, through: 0.6, by: 0.02) {
+            actions.append(scrub(&engine, finger(x, 0.05)))
+        }
+        // While sliding, only the pill moves.
+        #expect(!actions.contains { if case .mediaScrubEnded = $0 { return true }; return false })
+        let lift = scrub(&engine)
+        #expect(seekTarget(lift) != nil)
+        #expect(scrub(&engine) == .none)
+    }
+
+    @Test func longMediaIsCappedAtTenMinutesPerWidth() {
+        let movie = MediaTrack(trackID: "movie", position: 600, duration: 7200, rate: 1)
+        var engine = GestureEngine()
+        #expect(scrub(&engine, finger(0.5, 0.1), media: .seekable(movie))
+                == .mediaScrubBegan(.position(600, duration: 7200)))
+        // 0.1 of the width = 60 s, not 720 s.
+        #expect(scrub(&engine, finger(0.6, 0.1)) == .mediaScrubMoved(position: 660, duration: 7200))
+        #expect(seekTarget(scrub(&engine)) == 660)
+    }
+
+    @Test func shortMediaUsesItsWholeLength() {
+        let clip = MediaTrack(trackID: "clip", position: 10, duration: 30, rate: 1)
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1), media: .seekable(clip))
+        // 0.5 of the width = 15 s.
+        #expect(scrub(&engine, finger(1.0, 0.1)) == .mediaScrubMoved(position: 25, duration: 30))
+        #expect(seekTarget(scrub(&engine)) == 25)
+    }
+
+    @Test func clampsBetweenStartAndOneSecondBeforeTheEnd() {
+        var end = GestureEngine()
+        _ = scrub(&end, finger(0.2, 0.1))
+        // 0.75 of the width would be 60 + 172.5 s: stops 1 second before the end.
+        #expect(scrub(&end, finger(0.95, 0.1)) == .mediaScrubMoved(position: 229, duration: 230))
+        #expect(scrub(&end, finger(1.0, 0.1)) == .none)
+        // Reversing at the limit responds straight away.
+        #expect(scrub(&end, finger(0.9, 0.1)) == .mediaScrubMoved(position: 206, duration: 230))
+        #expect(scrub(&end, finger(1.0, 0.1)) == .mediaScrubMoved(position: 229, duration: 230))
+        #expect(seekTarget(scrub(&end)) == 229)
+
+        var start = GestureEngine()
+        _ = scrub(&start, finger(0.5, 0.1))
+        #expect(scrub(&start, finger(0.0, 0.1)) == .mediaScrubMoved(position: 0, duration: 230))
+        #expect(seekTarget(scrub(&start)) == 0)
+
+        // Starting in the last second shows (and starts from) 1 second before the end.
+        let nearEnd = MediaTrack(trackID: "song", position: 229.7, duration: 230, rate: 1)
+        var late = GestureEngine()
+        #expect(scrub(&late, finger(0.5, 0.1), media: .seekable(nearEnd)) == .mediaScrubBegan(.position(229, duration: 230)))
+    }
+
+    @Test func slidingBackToTheStartDoesNotJump() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1))
+        _ = scrub(&engine, finger(0.6, 0.1))
+        _ = scrub(&engine, finger(0.5, 0.1))
+        #expect(scrub(&engine) == .mediaScrubEnded(seek: nil))
+    }
+
+    // MARK: Lift and slide again
+
+    @Test func liftAndSlideAgainContinuesWhileCommandHeld() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1), at: 0)
+        _ = scrub(&engine, finger(0.6, 0.1), at: 0.5)
+        #expect(seekTarget(scrub(&engine, at: 1)) == 83)
+        // Two seconds later the app still reports the old position (60), but the new slide
+        // starts from the jump plus the 2 s played since.
+        #expect(scrub(&engine, finger(0.5, 0.1, id: 2), at: 3) == .mediaScrubBegan(.position(85, duration: 230)))
+        _ = scrub(&engine, finger(0.6, 0.1, id: 2), at: 3.2)
+        #expect(seekTarget(scrub(&engine, at: 3.5)) == 108)
+    }
+
+    @Test func releasingCommandBetweenSlidesReadsThePositionAgain() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1), at: 0)
+        _ = scrub(&engine, finger(0.6, 0.1), at: 0.5)
+        #expect(seekTarget(scrub(&engine, at: 1)) == 83)
+        _ = scrub(&engine, at: 2, command: false)
+        let reported = MediaTrack(trackID: "song", position: 90, duration: 230, rate: 1)
+        #expect(scrub(&engine, finger(0.5, 0.1, id: 2), at: 3, media: .seekable(reported))
+                == .mediaScrubBegan(.position(90, duration: 230)))
+    }
+
+    @Test func carriedPositionIsOnlyForTheSameTrack() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1), at: 0)
+        _ = scrub(&engine, finger(0.6, 0.1), at: 0.5)
+        _ = scrub(&engine, at: 1)
+        let other = MediaTrack(trackID: "other", position: 5, duration: 100, rate: 1)
+        #expect(scrub(&engine, finger(0.5, 0.1, id: 2), at: 2, media: .seekable(other))
+                == .mediaScrubBegan(.position(5, duration: 100)))
+    }
+
+    @Test func pausedMediaCarriesWithoutAdvancing() {
+        let paused = MediaTrack(trackID: "song", position: 60, duration: 230, rate: 0)
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1), at: 0, media: .seekable(paused))
+        _ = scrub(&engine, finger(0.6, 0.1), at: 0.5, media: .seekable(paused))
+        _ = scrub(&engine, at: 1, media: .seekable(paused))
+        #expect(scrub(&engine, finger(0.5, 0.1, id: 2), at: 5, media: .seekable(paused))
+                == .mediaScrubBegan(.position(83, duration: 230)))
+    }
+
+    // MARK: Cancelling
+
+    @Test func releasingCommandCancels() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1))
+        _ = scrub(&engine, finger(0.7, 0.1))
+        #expect(scrub(&engine, finger(0.7, 0.1), command: false) == .mediaScrubEnded(seek: nil))
+        #expect(!engine.shouldFreezePointer)
+        // The same finger does nothing more, even with Command again.
+        #expect(scrub(&engine, finger(0.8, 0.1)) == .none)
+        #expect(scrub(&engine) == .none)
+    }
+
+    @Test func releasingCommandWithoutFramesCancels() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1), at: 0)
+        _ = scrub(&engine, finger(0.7, 0.1), at: 0.1)
+        #expect(engine.tick(now: 0.15, commandHeld: false) == .mediaScrubEnded(seek: nil))
+    }
+
+    @Test func secondFingerCancels() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1))
+        _ = scrub(&engine, finger(0.7, 0.1))
+        #expect(scrub(&engine, finger(0.7, 0.1), finger(0.3, 0.5, id: 2)) == .mediaScrubEnded(seek: nil))
+        #expect(scrub(&engine) == .none)
+    }
+
+    @Test func touchDataStoppingCancels() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1), at: 0)
+        _ = scrub(&engine, finger(0.7, 0.1), at: 0.1)
+        #expect(engine.tick(now: 0.3, commandHeld: true) == .none)
+        #expect(engine.tick(now: 0.41, commandHeld: true) == .mediaScrubEnded(seek: nil))
+        #expect(!engine.shouldFreezePointer)
+    }
+
+    @Test func resetCancels() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1))
+        _ = scrub(&engine, finger(0.7, 0.1))
+        #expect(engine.reset() == .mediaScrubEnded(seek: nil))
+    }
+
+    @Test func trackChangeMidSlideCancels() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1))
+        _ = scrub(&engine, finger(0.7, 0.1))
+        // A report for the same track changes nothing.
+        #expect(engine.mediaTrackChanged(to: "song") == .none)
+        #expect(engine.isTrackingMediaScrub)
+        #expect(engine.mediaTrackChanged(to: "next song") == .mediaScrubEnded(seek: nil))
+        #expect(!engine.isTrackingMediaScrub)
+        #expect(scrub(&engine, finger(0.8, 0.1)) == .none)
+        #expect(scrub(&engine) == .none)
+
+        // Nothing playing any more cancels too.
+        var stopped = GestureEngine()
+        _ = scrub(&stopped, finger(0.5, 0.1))
+        #expect(stopped.mediaTrackChanged(to: nil) == .mediaScrubEnded(seek: nil))
+    }
+
+    @Test func trackChangeForgetsTheCarriedPosition() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1), at: 0)
+        _ = scrub(&engine, finger(0.6, 0.1), at: 0.5)
+        _ = scrub(&engine, at: 1)
+        _ = engine.mediaTrackChanged(to: "next song")
+        // Back to the same title later: read fresh, not carried.
+        #expect(scrub(&engine, finger(0.5, 0.1, id: 2), at: 2) == .mediaScrubBegan(.position(60, duration: 230)))
+    }
+
+    // MARK: Nothing to scrub
+
+    @Test func nothingPlayingLiveOrUnavailableChangeNothing() {
+        let cases: [(MediaStart, GestureEngine.MediaDisplay)] = [
+            (.nothingPlaying, .nothingPlaying),
+            (.cantSkip, .cantSkip),
+            (.unavailable, .unavailable),
+        ]
+        for (media, display) in cases {
+            var engine = GestureEngine()
+            #expect(scrub(&engine, finger(0.5, 0.1), media: media) == .mediaScrubBegan(display))
+            // The pointer is held like any gesture, but nothing moves or jumps.
+            #expect(engine.shouldFreezePointer)
+            #expect(scrub(&engine, finger(0.8, 0.1), media: media) == .none)
+            #expect(scrub(&engine, media: media) == .mediaScrubEnded(seek: nil))
+        }
+    }
+
+    // MARK: Crossing other areas
+
+    @Test func scrubCrossingIntoOtherAreasStaysAScrub() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.6, 0.1))
+        // Into the brightness bar, and up into the bottom of the space zone (y 0.30).
+        _ = scrub(&engine, finger(0.95, 0.2))
+        #expect(engine.isTrackingMediaScrub && !engine.isActive)
+        _ = scrub(&engine, finger(0.5, 0.30))
+        #expect(engine.isTrackingMediaScrub && !engine.isTrackingSpaceSwipe)
+        // Up to y 0.35 is still tracked.
+        _ = scrub(&engine, finger(0.7, 0.35))
+        #expect(engine.isTrackingMediaScrub)
+        #expect(seekTarget(scrub(&engine)) == 83)
+    }
+
+    @Test func leavingTheBottomAreaCountsAsLifting() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1))
+        _ = scrub(&engine, finger(0.6, 0.3))
+        #expect(seekTarget(scrub(&engine, finger(0.6, 0.36))) == 83)
+        // And nothing else starts with that finger.
+        #expect(scrub(&engine, finger(0.7, 0.9)) == .none)
+        #expect(!engine.isActive)
+    }
+
+    @Test func otherSlidesNeverScrub() {
+        var engine = GestureEngine()
+        engine.padHeightToWidth = 0.5
+        // A brightness slide down into the bottom strip stays brightness.
+        let noMedia: () -> MediaStart = { Issue.record("media read during brightness"); return .unavailable }
+        #expect(engine.process(TouchFrame(deviceID: 1, touches: [finger(0.95, 0.5)]), commandHeld: true,
+                               currentVolume: { 0.5 }, currentBrightness: { 0.5 }, currentMedia: noMedia)
+                == .began(.brightness, start: 0.5))
+        _ = engine.process(TouchFrame(deviceID: 1, touches: [finger(0.8, 0.05)]), commandHeld: true,
+                           currentVolume: { 0.5 }, currentBrightness: { 0.5 }, currentMedia: noMedia)
+        #expect(!engine.isTrackingMediaScrub)
+
+        // A space swipe landing in the media bar does nothing (Shift is held).
+        var swipe = GestureEngine()
+        #expect(scrub(&swipe, finger(0.5, 0.1), shift: true) == .none)
+        #expect(scrub(&swipe, finger(0.8, 0.1), shift: true) == .none)
+        #expect(!swipe.isTrackingSpaceSwipe && !swipe.isTrackingMediaScrub)
+    }
+
+    @Test func framesFromAnotherTrackpadAreIgnored() {
+        var engine = GestureEngine()
+        _ = scrub(&engine, finger(0.5, 0.1))
+        #expect(scrub(&engine, device: 2) == .none)
+        #expect(engine.isTrackingMediaScrub)
+    }
+
+    @Test func pointerFrozenOnlyDuringTheScrub() {
+        var engine = GestureEngine()
+        #expect(!engine.shouldFreezePointer)
+        _ = scrub(&engine, finger(0.5, 0.1))
+        #expect(engine.shouldFreezePointer)
+        _ = scrub(&engine, finger(0.6, 0.1))
+        #expect(engine.shouldFreezePointer)
+        _ = scrub(&engine)
+        #expect(!engine.shouldFreezePointer)
+    }
+}
+
+// MARK: - Now playing
+
+struct NowPlayingTests {
+    @Test func positionCountsTimeSinceTheReport() {
+        var playing = NowPlaying(title: "Song", duration: 230, elapsed: 10, timestamp: 1000,
+                                 playbackRate: 1, playing: true)
+        #expect(playing.position(atEpoch: 1000) == 10)
+        #expect(playing.position(atEpoch: 1005.5) == 15.5)
+        // A clock just before the report never moves it backwards.
+        #expect(playing.position(atEpoch: 999) == 10)
+        // Faster playback.
+        playing.playbackRate = 2
+        #expect(playing.position(atEpoch: 1005) == 20)
+        // Never past the end.
+        #expect(playing.position(atEpoch: 2000) == 230)
+        // Paused: stays put.
+        playing.playing = false
+        #expect(playing.position(atEpoch: 1005) == 10)
+        // No position at all.
+        #expect(NowPlaying(title: "x", duration: 10).position(atEpoch: 0) == nil)
+    }
+
+    @Test func readsAStreamLine() throws {
+        let line = #"{"type":"data","diff":false,"payload":{"playing":true,"timestampEpochMicros":1798432586076188,"album":"","elapsedTimeMicros":11673749,"playbackRate":1,"supportedCommands":[{"id":0,"name":"Play","enabled":true},{"id":24,"enabled":true,"name":"SeekToPlaybackPosition"}],"bundleIdentifier":"com.google.Chrome","processIdentifier":477,"title":"A video","artist":"someone","durationMicros":989301000,"contentItemIdentifier":"14420361"}}"#
+        guard case .update(let parsed?) = NowPlaying.parse(line: Data(line.utf8)) else {
+            Issue.record("line not read")
+            return
+        }
+        #expect(parsed.title == "A video")
+        #expect(parsed.bundleIdentifier == "com.google.Chrome")
+        #expect(parsed.duration == 989.301)
+        #expect(abs((parsed.elapsed ?? 0) - 11.673749) < 1e-9)
+        #expect(abs((parsed.timestamp ?? 0) - 1798432586.076188) < 1e-6)
+        #expect(parsed.playing)
+        #expect(parsed.seekCommandEnabled == true)
+        #expect(parsed.canSeek)
+        let start = parsed.gestureStart(atEpoch: 1798432586.076188 + 2)
+        guard case .seekable(let track) = start else {
+            Issue.record("should be seekable")
+            return
+        }
+        #expect(abs(track.position - 13.673749) < 1e-6)
+        #expect(track.duration == 989.301)
+        #expect(track.rate == 1)
+        #expect(track.trackID == parsed.trackID)
+    }
+
+    @Test func nothingPlayingAndOtherLines() {
+        #expect(NowPlaying.parse(line: Data(#"{"type":"data","diff":false,"payload":null}"#.utf8)) == .update(nil))
+        #expect(NowPlaying.parse(line: Data(#"{"type":"data","diff":false,"payload":{}}"#.utf8)) == .update(nil))
+        #expect(NowPlaying.parse(line: Data(#"{"type":"data","diff":true,"payload":{"title":"x"}}"#.utf8)) == .ignored)
+        #expect(NowPlaying.parse(line: Data(#"{"type":"other"}"#.utf8)) == .ignored)
+        #expect(NowPlaying.parse(line: Data("not json".utf8)) == .ignored)
+    }
+
+    @Test func liveOrUnskippableMediaCantBeScrubbed() {
+        // Live: no length.
+        let live = NowPlaying(title: "Live", elapsed: 100, timestamp: 0, playing: true)
+        #expect(live.gestureStart(atEpoch: 1) == .cantSkip)
+        let zeroLength = NowPlaying(title: "Live", duration: 0, elapsed: 100, timestamp: 0, playing: true)
+        #expect(zeroLength.gestureStart(atEpoch: 1) == .cantSkip)
+        // The app forbids skipping.
+        let ad = NowPlaying(title: "Ad", duration: 30, elapsed: 5, timestamp: 0, playing: true, prohibitsSkip: true)
+        #expect(ad.gestureStart(atEpoch: 1) == .cantSkip)
+        // The app says it can't seek.
+        let noSeek = NowPlaying(title: "x", duration: 30, elapsed: 5, timestamp: 0, playing: true,
+                                seekCommandEnabled: false)
+        #expect(noSeek.gestureStart(atEpoch: 1) == .cantSkip)
+        // An app that doesn't list its commands is allowed.
+        let unlisted = NowPlaying(title: "x", duration: 30, elapsed: 5, timestamp: 0, playing: true)
+        #expect(unlisted.canSeek)
+    }
+
+    @Test func seekCommandFromTheList() {
+        func payload(_ commands: [[String: Any]]) -> NowPlaying? {
+            NowPlaying(payload: ["title": "x", "durationMicros": 1_000_000, "supportedCommands": commands])
+        }
+        #expect(payload([["id": 24, "enabled": true]])?.seekCommandEnabled == true)
+        #expect(payload([["id": 24, "enabled": false]])?.seekCommandEnabled == false)
+        #expect(payload([["id": 0, "enabled": true]])?.seekCommandEnabled == false)
+    }
+
+    @Test func trackIDChangesWithTheTrack() {
+        let a = NowPlaying(bundleIdentifier: "app", title: "One", duration: 200, elapsed: 5)
+        var sameTrackLater = a
+        sameTrackLater.elapsed = 50
+        sameTrackLater.playing = true
+        #expect(a.trackID == sameTrackLater.trackID)
+        var next = a
+        next.title = "Two"
+        #expect(a.trackID != next.trackID)
+    }
+
+    @Test func timeText() {
+        #expect(MediaTimeText.text(position: 84, duration: 230) == "1:24 / 3:50")
+        #expect(MediaTimeText.text(position: 3730, duration: 7500) == "1:02:10 / 2:05:00")
+        #expect(MediaTimeText.text(position: 300, duration: 7500) == "0:05:00 / 2:05:00")
+        #expect(MediaTimeText.text(position: 0.9, duration: 5) == "0:00 / 0:05")
+        #expect(MediaTimeText.text(position: 659.99, duration: 3599) == "10:59 / 59:59")
+    }
+
+    @Test func lineSplitterHandlesPartialLines() {
+        let splitter = LineSplitter()
+        #expect(splitter.append(Data("{\"a\":1}\n{\"b\"".utf8)) == [Data("{\"a\":1}".utf8)])
+        #expect(splitter.append(Data(":2}\n\n".utf8)) == [Data("{\"b\":2}".utf8)])
+        #expect(splitter.append(Data("x".utf8)) == [])
     }
 }

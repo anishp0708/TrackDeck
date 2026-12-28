@@ -18,6 +18,25 @@ nonisolated struct GestureEngine {
         case brightnessBar
         /// The middle of the pad, for switching spaces with Command + Shift.
         case spaceZone
+        /// The bottom edge, for scrubbing through media.
+        case mediaBar
+    }
+
+    /// What the media pill shows when a scrub starts.
+    enum MediaDisplay: Equatable, Sendable {
+        /// Scrubbing: the position and length in seconds.
+        case position(Double, duration: Double)
+        case nothingPlaying
+        case cantSkip
+        case unavailable
+    }
+
+    /// A jump to make when a scrub ends.
+    struct MediaSeek: Equatable, Sendable {
+        /// The track the jump belongs to; it's cancelled if a different one is playing.
+        let trackID: String
+        /// Where to jump, in seconds.
+        let position: Double
     }
 
     /// Which way to switch spaces.
@@ -51,6 +70,14 @@ nonisolated struct GestureEngine {
         case switchSpace(SpaceDirection)
         /// The swipe is over or given up: give the pointer back.
         case spaceSwipeEnded
+        /// A finger landed on the media bar with Command held: freeze the pointer and show
+        /// the media pill.
+        case mediaScrubBegan(MediaDisplay)
+        /// The scrub moved: update the pill only (nothing is jumped yet).
+        case mediaScrubMoved(position: Double, duration: Double)
+        /// The scrub is over: give the pointer back, and jump if `seek` isn't nil. nil means
+        /// it was cancelled or never moved, and the media is left where it is.
+        case mediaScrubEnded(seek: MediaSeek?)
     }
 
     /// The slide currently in progress.
@@ -88,6 +115,31 @@ nonisolated struct GestureEngine {
         var switched = false
     }
 
+    /// A finger scrubbing on the media bar.
+    private struct MediaScrub {
+        let deviceID: Int
+        let fingerID: Int
+        /// nil when there's nothing to scrub (only a message is shown).
+        let track: MediaTrack?
+        /// Where the scrub started, in seconds.
+        let startPosition: Double
+        /// Finger x and position (seconds) that movement is measured from.
+        var anchorX: Double
+        var anchorPosition: Double
+        /// Where the jump would go, in seconds.
+        var target: Double
+        var passedDeadZone = false
+    }
+
+    /// Where the last jump went, so lifting and sliding again carries on from there even
+    /// before the app reports the new position. Kept only while Command stays held.
+    private struct CarriedMedia {
+        let trackID: String
+        let position: Double
+        let at: Double
+        let rate: Double
+    }
+
     /// A good first tap in the mute corner, waiting for its second tap.
     private struct FirstTap {
         let deviceID: Int
@@ -119,6 +171,8 @@ nonisolated struct GestureEngine {
     private var muteTap: MuteTap?
     private var firstTap: FirstTap?
     private var spaceSwipe: SpaceSwipe?
+    private var mediaScrub: MediaScrub?
+    private var carriedMedia: CarriedMedia?
     /// Every finger currently down, and where it first landed.
     private var fingerLandings: [FingerKey: Landing] = [:]
     /// Target (percent) carried over to the next slide while Command stays held, so you can
@@ -142,10 +196,13 @@ nonisolated struct GestureEngine {
     /// True while a space swipe is in progress (the pointer is held).
     var isTrackingSpaceSwipe: Bool { spaceSwipe != nil }
 
-    /// The pointer must be frozen exactly while a slide or space swipe is active, and
-    /// released otherwise. (The mute corner keeps the pointer still through PointerLock's
-    /// click guard instead.)
-    var shouldFreezePointer: Bool { active != nil || spaceSwipe != nil }
+    /// True while a media scrub is in progress.
+    var isTrackingMediaScrub: Bool { mediaScrub != nil }
+
+    /// The pointer must be frozen exactly while a slide, space swipe or media scrub is
+    /// active, and released otherwise. (The mute corner keeps the pointer still through
+    /// PointerLock's click guard instead.)
+    var shouldFreezePointer: Bool { active != nil || spaceSwipe != nil || mediaScrub != nil }
 
     // MARK: - Areas
 
@@ -162,7 +219,20 @@ nonisolated struct GestureEngine {
         if isInSpaceZone(point) {
             return .spaceZone
         }
+        if point.x >= GestureConstants.mediaZoneMinX && point.x < GestureConstants.mediaZoneMaxX
+            && point.y >= GestureConstants.mediaZoneMinY && point.y <= GestureConstants.mediaZoneMaxY {
+            return .mediaBar
+        }
         return nil
+    }
+
+    static func isInMediaStartZone(_ point: TouchPoint) -> Bool {
+        area(for: point) == .mediaBar
+    }
+
+    /// Where a media scrub keeps being tracked after it starts.
+    static func isInMediaTrackingZone(_ point: TouchPoint) -> Bool {
+        point.y <= GestureConstants.mediaTrackingMaxY
     }
 
     static func isInSpaceZone(_ point: TouchPoint) -> Bool {
@@ -184,7 +254,7 @@ nonisolated struct GestureEngine {
         switch area(for: point) {
         case .volumeBar: .volume
         case .brightnessBar: .brightness
-        case .muteCorner, .spaceZone, nil: nil
+        case .muteCorner, .spaceZone, .mediaBar, nil: nil
         }
     }
 
@@ -228,6 +298,7 @@ nonisolated struct GestureEngine {
     ///     when continuing after lifting the finger). nil means the device has no volume control.
     ///   - currentBrightness: the display brightness; only called when a brightness slide
     ///     starts. nil means there's no brightness control.
+    ///   - currentMedia: what's playing; only called when a media scrub starts.
     mutating func process(
         _ frame: TouchFrame,
         commandHeld: Bool,
@@ -235,10 +306,14 @@ nonisolated struct GestureEngine {
         controlOrOptionHeld: Bool = false,
         now: Double = 0,
         currentVolume: () -> Double?,
-        currentBrightness: () -> Double? = { nil }
+        currentBrightness: () -> Double? = { nil },
+        currentMedia: () -> MediaStart = { .unavailable }
     ) -> Action {
         let newFingers = updateFingerHistory(with: frame)
-        if !commandHeld { carried = nil }
+        if !commandHeld {
+            carried = nil
+            carriedMedia = nil
+        }
         updateFirstTap(frame, newFingers: newFingers, commandHeld: commandHeld, now: now)
 
         if muteTap != nil {
@@ -248,6 +323,10 @@ nonisolated struct GestureEngine {
         if spaceSwipe != nil {
             return processSpaceSwipe(frame, commandHeld: commandHeld, shiftHeld: shiftHeld,
                                      controlOrOptionHeld: controlOrOptionHeld, now: now)
+        }
+
+        if mediaScrub != nil {
+            return processMediaScrub(frame, commandHeld: commandHeld, now: now)
         }
 
         if var gesture = active {
@@ -327,6 +406,10 @@ nonisolated struct GestureEngine {
             guard newFingers.contains(key), shiftHeld, !controlOrOptionHeld else { return .none }
             spaceSwipe = SpaceSwipe(deviceID: frame.deviceID, fingerID: finger.id, start: finger)
             return .spaceSwipeBegan
+        case .mediaBar:
+            // Command alone: Shift, Control or Option means it's meant for something else.
+            guard !shiftHeld, !controlOrOptionHeld, Self.isInMediaTrackingZone(finger) else { return .none }
+            return startMediaScrub(frame: frame, finger: finger, now: now, media: currentMedia())
         case .volumeBar:
             kind = .volume
         case .brightnessBar:
@@ -456,18 +539,140 @@ nonisolated struct GestureEngine {
         return .spaceSwipeEnded
     }
 
+    // MARK: - Media scrub
+
+    /// Starts a scrub from the current playback position, so touching never jumps.
+    private mutating func startMediaScrub(frame: TouchFrame, finger: TouchPoint, now: Double,
+                                          media: MediaStart) -> Action {
+        let display: MediaDisplay
+        switch media {
+        case .seekable(var reading):
+            // Carry on from the last jump if Command stayed held and it's the same track:
+            // the app may not have reported the new position yet.
+            if let carry = carriedMedia, carry.trackID == reading.trackID {
+                let position = carry.position + max(0, now - carry.at) * carry.rate
+                reading = MediaTrack(trackID: reading.trackID, position: position,
+                                     duration: reading.duration, rate: carry.rate)
+            }
+            let start = min(max(reading.position, 0), Self.latestPosition(in: reading.duration))
+            mediaScrub = MediaScrub(deviceID: frame.deviceID, fingerID: finger.id, track: reading,
+                                    startPosition: start, anchorX: finger.x, anchorPosition: start,
+                                    target: start)
+            return .mediaScrubBegan(.position(start, duration: reading.duration))
+        case .nothingPlaying:
+            display = .nothingPlaying
+        case .cantSkip:
+            display = .cantSkip
+        case .unavailable:
+            display = .unavailable
+        }
+        // Nothing to scrub: show why, and change nothing.
+        carriedMedia = nil
+        mediaScrub = MediaScrub(deviceID: frame.deviceID, fingerID: finger.id, track: nil,
+                                startPosition: 0, anchorX: finger.x, anchorPosition: 0, target: 0)
+        return .mediaScrubBegan(display)
+    }
+
+    /// The latest position a jump may land on: 1 second before the end (or the start, for
+    /// media shorter than that).
+    static func latestPosition(in duration: Double) -> Double {
+        max(0, duration - GestureConstants.mediaEndMargin)
+    }
+
+    /// Follows the scrub finger. Only the pill changes while sliding; the jump happens once,
+    /// when the finger lifts.
+    private mutating func processMediaScrub(_ frame: TouchFrame, commandHeld: Bool, now: Double) -> Action {
+        guard var scrub = mediaScrub, frame.deviceID == scrub.deviceID else { return .none }
+        lastFrameTime = now
+
+        // Command released or a second finger: cancel, leaving the media where it was.
+        guard commandHeld, frame.touches.count <= 1 else { return cancelMediaScrub() }
+
+        guard let finger = frame.touches.first, finger.id == scrub.fingerID else {
+            // The finger lifted: jump.
+            return finishMediaScrub(now: now)
+        }
+        // Leaving the bottom area counts as lifting.
+        guard Self.isInMediaTrackingZone(finger) else { return finishMediaScrub(now: now) }
+
+        guard let track = scrub.track else { return .none }
+        if !scrub.passedDeadZone {
+            guard abs(finger.x - scrub.anchorX) >= GestureConstants.deadZone else { return .none }
+            scrub.passedDeadZone = true
+        }
+
+        // A full width covers the whole length, up to 10 minutes. The volume Sensitivity
+        // setting isn't used here.
+        let secondsPerWidth = min(track.duration, GestureConstants.mediaMaxSecondsPerWidth)
+        let latest = Self.latestPosition(in: track.duration)
+        var raw = scrub.anchorPosition + (finger.x - scrub.anchorX) * secondsPerWidth
+        // At the limits, move the anchor so reversing direction responds immediately.
+        if raw > latest {
+            scrub.anchorX = finger.x
+            scrub.anchorPosition = latest
+            raw = latest
+        } else if raw < 0 {
+            scrub.anchorX = finger.x
+            scrub.anchorPosition = 0
+            raw = 0
+        }
+        // Settle on whole seconds (what the pill shows), still within the limits.
+        let target = min(max(raw.rounded(), 0), latest)
+        let previous = scrub.target
+        scrub.target = target
+        mediaScrub = scrub
+        guard target != previous else { return .none }
+        return .mediaScrubMoved(position: target, duration: track.duration)
+    }
+
+    /// The finger lifted: jump once to the target (unless it barely moved).
+    private mutating func finishMediaScrub(now: Double) -> Action {
+        guard let scrub = mediaScrub else { return .none }
+        mediaScrub = nil
+        guard let track = scrub.track, scrub.passedDeadZone,
+              abs(scrub.target - scrub.startPosition) >= GestureConstants.mediaMinJump else {
+            return .mediaScrubEnded(seek: nil)
+        }
+        carriedMedia = CarriedMedia(trackID: track.trackID, position: scrub.target, at: now, rate: track.rate)
+        return .mediaScrubEnded(seek: MediaSeek(trackID: track.trackID, position: scrub.target))
+    }
+
+    /// Ends the scrub without jumping.
+    private mutating func cancelMediaScrub() -> Action {
+        guard mediaScrub != nil else { return .none }
+        mediaScrub = nil
+        return .mediaScrubEnded(seek: nil)
+    }
+
+    /// The app reported a different track (or nothing playing). A scrub in progress is
+    /// cancelled, since its target belongs to the old track.
+    mutating func mediaTrackChanged(to trackID: String?) -> Action {
+        if let carry = carriedMedia, carry.trackID != trackID {
+            carriedMedia = nil
+        }
+        guard let track = mediaScrub?.track, track.trackID != trackID else { return .none }
+        return cancelMediaScrub()
+    }
+
     /// Safety check, called about 20 times a second while a slide, tap or swipe is in
     /// progress. Ends a slide if Command was released or touch data stopped arriving; drops
     /// a tap (without toggling) if touch data stopped; ends a space swipe if a key changed or
     /// touch data stopped.
     mutating func tick(now: Double, commandHeld: Bool, shiftHeld: Bool = false,
                        controlOrOptionHeld: Bool = false) -> Action {
-        if !commandHeld { carried = nil }
+        if !commandHeld {
+            carried = nil
+            carriedMedia = nil
+        }
         if let first = firstTap,
            !commandHeld || now - first.liftedAt > GestureConstants.muteDoubleTapWindow {
             firstTap = nil
         }
         let stale = now - lastFrameTime > GestureConstants.frameTimeout
+        if mediaScrub != nil {
+            // Command released or touch data stopped before the lift: cancel, no jump.
+            return stale || !commandHeld ? cancelMediaScrub() : .none
+        }
         if spaceSwipe != nil {
             if stale || !commandHeld || !shiftHeld || controlOrOptionHeld {
                 spaceSwipe = nil
@@ -494,7 +699,11 @@ nonisolated struct GestureEngine {
     mutating func reset() -> Action {
         fingerLandings.removeAll()
         carried = nil
+        carriedMedia = nil
         firstTap = nil
+        if mediaScrub != nil {
+            return cancelMediaScrub()
+        }
         if spaceSwipe != nil {
             spaceSwipe = nil
             return .spaceSwipeEnded

@@ -11,9 +11,11 @@ nonisolated enum GestureConstants {
     //
     //   y >= 0.85  | volume bar (x 0.50 up to 0.90)   | mute corner (x >= 0.90) |
     //   y <  0.85  |                                  | brightness bar (x >= 0.90) |
+    //   y <= 0.15  | media bar (x 0 up to 0.90)                                  |
     //
     // A finger exactly on a border belongs to the area to its right (x = 0.90) or above
-    // it (y = 0.85), so every point is in at most one area.
+    // it (y = 0.85), so every point is in at most one area. The media bar's top border
+    // (y = 0.15) belongs to the media bar.
 
     /// Shared vertical border: the volume bar ends here; the mute corner and brightness bar
     /// start here.
@@ -58,6 +60,30 @@ nonisolated enum GestureConstants {
     /// Once the finger has moved this far (in trackpad widths) and the movement is more up
     /// and down than sideways, the swipe is given up and the pointer released.
     static let spaceSwipeVerticalCheckDistance: Double = 0.03
+
+    // MARK: Media scrub
+
+    /// Start area for scrubbing media (Command, without Shift, Control or Option): the
+    /// bottom edge, from the left edge up to (not including) the brightness bar.
+    static let mediaZoneMinX: Double = 0
+    static let mediaZoneMaxX: Double = rightEdgeMinX
+    static let mediaZoneMinY: Double = 0
+    /// Top of the start area (included).
+    static let mediaZoneMaxY: Double = 0.15
+    /// Once a scrub has started, it's tracked while the finger stays at or below this y
+    /// (at any x, so it may run into the brightness bar and stay a scrub).
+    static let mediaTrackingMaxY: Double = 0.35
+    /// A full trackpad width covers the whole length of the media, but never more than
+    /// this many seconds (10 minutes), so long media stays precise.
+    static let mediaMaxSecondsPerWidth: Double = 600
+    /// The jump never lands closer than this to the end (seconds), so it can't end the media.
+    static let mediaEndMargin: Double = 1
+    /// A slide that ends this close to where it started (seconds) doesn't jump at all.
+    static let mediaMinJump: Double = 0.5
+    /// A jump that hasn't finished after this many seconds is stopped.
+    static let mediaSeekTimeout: Double = 3
+    /// On quit, the media stream gets this long to stop by itself before it's killed.
+    static let mediaStopTimeout: Double = 0.3
 
     // MARK: Space switch queue
 
