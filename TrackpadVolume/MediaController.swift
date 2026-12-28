@@ -46,7 +46,7 @@ final class MediaController {
     func start() {
         guard status == .stopped else { return }
         guard let paths = AdapterPaths.inApp() else {
-            print("TrackpadVolume: the media adapter is missing from the app")
+            print("TrackDeck: the media adapter is missing from the app")
             status = .unavailable
             return
         }
@@ -179,7 +179,7 @@ final class MediaController {
     /// run it again after a fatal exit).
     private func streamStopped(code: Int32, generation: Int) {
         guard generation == self.generation, status == .running else { return }
-        print("TrackpadVolume: the media adapter stopped (exit code \(code)); media control is off")
+        print("TrackDeck: the media adapter stopped (exit code \(code)); media control is off")
         status = .unavailable
         playPause.clear()
         forgetNowPlaying()
@@ -279,7 +279,7 @@ nonisolated final class AdapterRunner: @unchecked Sendable {
                     return
                 }
                 // The adapter writes its errors here.
-                print("TrackpadVolume: media adapter: \(String(decoding: data, as: UTF8.self))")
+                print("TrackDeck: media adapter: \(String(decoding: data, as: UTF8.self))")
             }
             process.terminationHandler = { finished in
                 onExit(finished.terminationStatus)
@@ -293,7 +293,7 @@ nonisolated final class AdapterRunner: @unchecked Sendable {
                     lifeline = input.fileHandleForWriting
                 }
             } catch {
-                print("TrackpadVolume: couldn't start the media adapter: \(error)")
+                print("TrackDeck: couldn't start the media adapter: \(error)")
                 onExit(-1)
             }
         }
@@ -374,19 +374,19 @@ nonisolated final class AdapterRunner: @unchecked Sendable {
             do {
                 try process.run()
             } catch {
-                print("TrackpadVolume: couldn't start a media \(name): \(error)")
+                print("TrackDeck: couldn't start a media \(name): \(error)")
                 completion?(.notSent)
                 return
             }
             lock.withLock { commandProcess = process }
             let outcome: HelperCommandOutcome
             if finished.wait(timeout: .now() + GestureConstants.mediaCommandTimeout) == .timedOut {
-                print("TrackpadVolume: a media \(name) took too long and was stopped")
+                print("TrackDeck: a media \(name) took too long and was stopped")
                 kill(process.processIdentifier, SIGKILL)
                 _ = finished.wait(timeout: .now() + 1)
                 outcome = .unknown
             } else if process.terminationStatus != 0 {
-                print("TrackpadVolume: a media \(name) failed (exit code \(process.terminationStatus))")
+                print("TrackDeck: a media \(name) failed (exit code \(process.terminationStatus))")
                 outcome = .notSent
             } else {
                 outcome = .sent

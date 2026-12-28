@@ -388,7 +388,7 @@ final class AppModel {
                 spaceQueue.switchCouldNotStart()
                 refreshSpaceShortcuts()
             case .failed:
-                print("TrackpadVolume: couldn't switch space")
+                print("TrackDeck: couldn't switch space")
                 spaceQueue.switchCouldNotStart()
             }
         }

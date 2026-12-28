@@ -15,7 +15,7 @@ nonisolated enum MediaKey {
     /// events couldn't be made.
     static func pressPlayPause() -> Bool {
         guard let down = event(keyDown), let up = event(keyUp) else {
-            print("TrackpadVolume: couldn't create the Play/Pause key events")
+            print("TrackDeck: couldn't create the Play/Pause key events")
             return false
         }
         down.post(tap: .cghidEventTap)

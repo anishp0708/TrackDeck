@@ -10,5 +10,5 @@ Copied header only: src/test/NowPlayingTest.h (needed to compile).
 Not copied: src/test/*.m (test client), CMake/Makefile build files, scripts.
 
 Built by Xcode as the MediaRemoteAdapter framework target and embedded, signed, in
-TrackpadVolume.app. The app does not link it: it runs
+TrackDeck.app. The app does not link it: it runs
 /usr/bin/perl <framework>/Resources/mediaremote-adapter.pl <framework> stream|seek ...

@@ -107,7 +107,7 @@ nonisolated enum SpaceSwitcher {
               let down = CGEvent(keyboardEventSource: source, virtualKey: shortcut.keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: shortcut.keyCode, keyDown: false)
         else {
-            print("TrackpadVolume: couldn't create the space shortcut events")
+            print("TrackDeck: couldn't create the space shortcut events")
             return false
         }
         down.flags = shortcut.flags

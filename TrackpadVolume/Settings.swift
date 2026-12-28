@@ -45,13 +45,10 @@ nonisolated enum GestureConstants {
 
     // MARK: Space swipe
 
-    /// Start zone for switching spaces (Command + Shift): the middle of the pad. It doesn't
-    /// touch the volume bar (y >= 0.85) or the right-edge areas (x >= 0.90). The finger must
-    /// land inside it; the swipe may then run outside it.
-    static let spaceZoneMinX: Double = 0.23
-    static let spaceZoneMaxX: Double = 0.74
-    static let spaceZoneMinY: Double = 0.28
-    static let spaceZoneMaxY: Double = 0.79
+    // There's no start zone: a finger that lands with Command + Shift held starts a space
+    // swipe anywhere on the pad (edges and corners too). The keys held when it lands decide;
+    // the other gestures need Command without Shift.
+
     /// Sideways travel (in trackpad widths) that switches one space.
     static let spaceSwipeDistance: Double = 0.12
     /// Sideways travel must be at least this many times the up-and-down travel (both in

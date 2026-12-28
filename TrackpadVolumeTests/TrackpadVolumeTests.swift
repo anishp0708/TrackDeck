@@ -571,7 +571,6 @@ struct GestureEngineTests {
                     GestureEngine.isInStartZone(point),
                     GestureEngine.area(for: point) == .playPauseCorner,
                     GestureEngine.isInBrightnessStartZone(point),
-                    GestureEngine.isInSpaceZone(point),
                     GestureEngine.isInMediaStartZone(point),
                 ].filter { $0 }.count
                 #expect(memberships <= 1)
@@ -897,16 +896,19 @@ struct GestureEngineTests {
         #expect(swipe(&engine, finger(0.7, 0.46)) == .switchSpace(.right))
     }
 
-    @Test func swipeStartingOutsideTheCenterDoesNothing() {
-        for (x, y) in [(0.15, 0.5), (0.85, 0.5), (0.5, 0.15), (0.5, 0.8)] {
+    @Test func swipeStartsAnywhereIncludingEdgesAndCorners() {
+        // The four corners, the four edges, and places outside the old middle zone.
+        let starts = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0),
+                      (0.0, 0.5), (1.0, 0.5), (0.5, 0.0), (0.5, 1.0),
+                      (0.15, 0.5), (0.85, 0.5), (0.5, 0.15), (0.5, 0.8)]
+        for (x, y) in starts {
             var engine = GestureEngine()
-            #expect(swipe(&engine, finger(x, y)) == .none)
-            #expect(swipe(&engine, finger(x - 0.14, y)) == .none)
-            #expect(!engine.isTrackingSpaceSwipe)
+            #expect(swipe(&engine, finger(x, y)) == .spaceSwipeBegan, "(\(x), \(y))")
+            // Swipe towards the middle: from the right half to the left, and vice versa.
+            let towards = x >= 0.5 ? x - 0.14 : x + 0.14
+            #expect(swipe(&engine, finger(towards, y)) == .switchSpace(x >= 0.5 ? .left : .right), "(\(x), \(y))")
+            #expect(swipe(&engine) == .spaceSwipeEnded)
         }
-        // The zone's own edges are inside it.
-        var edge = GestureEngine()
-        #expect(swipe(&edge, finger(0.23, 0.79)) == .spaceSwipeBegan)
     }
 
     @Test func swipeNeedsShiftAndCommandAtLanding() {
@@ -1001,17 +1003,6 @@ struct GestureEngineTests {
         #expect(swipe(&left, finger(0.05, 0.5)) == .switchSpace(.left))
     }
 
-    @Test func spaceZoneDoesNotOverlapOtherAreas() {
-        for xi in 0...100 {
-            for yi in 0...100 {
-                let point = finger(Double(xi) / 100, Double(yi) / 100)
-                if GestureEngine.isInSpaceZone(point) {
-                    #expect(GestureEngine.area(for: point) == .spaceZone)
-                }
-            }
-        }
-    }
-
     @Test func noCarryOverBetweenBarsWhenSwitchingWithCommandHeld() {
         var engine = GestureEngine()
         engine.padHeightToWidth = 0.5
@@ -1027,31 +1018,28 @@ struct GestureEngineTests {
         #expect(feedBoth(&engine, frame(finger(0.6, 0.9, id: 3)), volume: 0.4) == .began(.volume, start: 0.4))
     }
 
-    // MARK: Space zone
+    // MARK: Keys decide
 
-    @Test func spaceZoneAndItsBorders() {
-        let inside = [(0.23, 0.28), (0.74, 0.79), (0.23, 0.79), (0.74, 0.28), (0.5, 0.5)]
-        let outside = [(0.2299, 0.5), (0.7401, 0.5), (0.5, 0.2799), (0.5, 0.7901)]
-        for (x, y) in inside {
-            #expect(GestureEngine.area(for: finger(x, y)) == .spaceZone, "(\(x), \(y))")
-        }
-        for (x, y) in outside {
+    @Test func middleOfThePadIsNoAreaAndCommandAloneDoesNothingThere() {
+        // The old middle zone is gone: it belongs to no area.
+        for (x, y) in [(0.5, 0.5), (0.23, 0.28), (0.74, 0.79)] {
             #expect(GestureEngine.area(for: finger(x, y)) == nil, "(\(x), \(y))")
+            var engine = GestureEngine()
+            #expect(swipe(&engine, finger(x, y), shift: false) == .none)
+            #expect(swipe(&engine, finger(x - 0.2, y), shift: false) == .none)
+            #expect(!engine.isTrackingSpaceSwipe && !engine.shouldFreezePointer)
         }
-        // Clear of the other areas.
-        #expect(GestureConstants.spaceZoneMaxY < GestureConstants.topStripMinY)
-        #expect(GestureConstants.spaceZoneMaxX < GestureConstants.rightEdgeMinX)
     }
 
-    @Test func swipeMayRunOutsideTheZoneAfterLanding() {
-        // Lands just inside the left border and finishes well outside it.
+    @Test func swipeMayRunAnywhereAfterLanding() {
+        // Lands near the left edge and finishes at the very edge.
         var left = GestureEngine()
-        #expect(swipe(&left, finger(0.24, 0.5)) == .spaceSwipeBegan)
-        #expect(swipe(&left, finger(0.11, 0.5)) == .switchSpace(.left))
-        // Lands near the top border and runs right, below the volume bar.
+        #expect(swipe(&left, finger(0.13, 0.5)) == .spaceSwipeBegan)
+        #expect(swipe(&left, finger(0.0, 0.5)) == .switchSpace(.left))
+        // Lands near the top and runs right along the volume bar.
         var right = GestureEngine()
-        #expect(swipe(&right, finger(0.7, 0.78)) == .spaceSwipeBegan)
-        #expect(swipe(&right, finger(0.83, 0.8)) == .switchSpace(.right))
+        #expect(swipe(&right, finger(0.7, 0.9)) == .spaceSwipeBegan)
+        #expect(swipe(&right, finger(0.83, 0.92)) == .switchSpace(.right))
     }
 }
 
@@ -1323,9 +1311,8 @@ struct MediaScrubTests {
         for (x, y, expected) in cases {
             #expect(GestureEngine.area(for: finger(x, y)) == expected, "(\(x), \(y))")
         }
-        // Built from the shared border, and clear of the space zone.
+        // Built from the shared border.
         #expect(GestureConstants.mediaZoneMaxX == GestureConstants.rightEdgeMinX)
-        #expect(GestureConstants.mediaZoneMaxY < GestureConstants.spaceZoneMinY)
 
         // Never overlaps another area.
         for xi in 0...200 {
@@ -1334,7 +1321,6 @@ struct MediaScrubTests {
                 if GestureEngine.isInMediaStartZone(point) {
                     #expect(!GestureEngine.isInStartZone(point))
                     #expect(!GestureEngine.isInBrightnessStartZone(point))
-                    #expect(!GestureEngine.isInSpaceZone(point))
                     #expect(GestureEngine.area(for: point) != .playPauseCorner)
                 }
             }
@@ -1352,8 +1338,9 @@ struct MediaScrubTests {
     @Test func needsCommandWithoutOtherModifiers() {
         var noCommand = GestureEngine()
         #expect(scrub(&noCommand, finger(0.5, 0.1), command: false) == .none)
+        // With Shift as well, it's a space swipe instead (never a scrub).
         var shift = GestureEngine()
-        #expect(scrub(&shift, finger(0.5, 0.1), shift: true) == .none)
+        #expect(scrub(&shift, finger(0.5, 0.1), shift: true) == .spaceSwipeBegan)
         var control = GestureEngine()
         #expect(scrub(&control, finger(0.5, 0.1), controlOrOption: true) == .none)
         #expect(!shift.isTrackingMediaScrub && !control.isTrackingMediaScrub && !noCommand.isTrackingMediaScrub)
@@ -1618,11 +1605,11 @@ struct MediaScrubTests {
                            currentVolume: { 0.5 }, currentBrightness: { 0.5 }, currentMedia: noMedia)
         #expect(!engine.isTrackingMediaScrub)
 
-        // A space swipe landing in the media bar does nothing (Shift is held).
+        // Command + Shift on the media bar only switches spaces, never scrubs.
         var swipe = GestureEngine()
-        #expect(scrub(&swipe, finger(0.5, 0.1), shift: true) == .none)
-        #expect(scrub(&swipe, finger(0.8, 0.1), shift: true) == .none)
-        #expect(!swipe.isTrackingSpaceSwipe && !swipe.isTrackingMediaScrub)
+        #expect(scrub(&swipe, finger(0.5, 0.1), shift: true) == .spaceSwipeBegan)
+        #expect(scrub(&swipe, finger(0.65, 0.1), shift: true) == .switchSpace(.right))
+        #expect(!swipe.isTrackingMediaScrub)
     }
 
     @Test func framesFromAnotherTrackpadAreIgnored() {
@@ -1913,5 +1900,199 @@ struct PlayPauseToggleTests {
     @Test func usesTheHelpersTogglePlayPauseCommand() {
         // kMRTogglePlayPause in mediaremote-adapter's MediaRemote.h.
         #expect(PlayPauseToggle.toggleCommand == 2)
+    }
+}
+
+// MARK: - Keys decide: Command + Shift switches spaces anywhere
+
+struct KeysDecideTests {
+    private func finger(_ x: Double, _ y: Double, id: Int = 1) -> TouchPoint {
+        TouchPoint(id: id, x: x, y: y)
+    }
+
+    /// Feeds a frame. With `strict`, reading the volume, brightness or media is an error
+    /// (a space swipe must never touch them).
+    private func feed(_ engine: inout GestureEngine, _ touches: TouchPoint..., at time: Double = 0,
+                      shift: Bool, command: Bool = true, strict: Bool = false) -> GestureEngine.Action {
+        engine.process(
+            TouchFrame(deviceID: 1, touches: touches), commandHeld: command, shiftHeld: shift, now: time,
+            currentVolume: {
+                if strict { Issue.record("volume read") }
+                return 0.5
+            },
+            currentBrightness: {
+                if strict { Issue.record("brightness read") }
+                return 0.5
+            },
+            currentMedia: {
+                if strict { Issue.record("media read") }
+                return .seekable(MediaTrack(trackID: "song", position: 60, duration: 230, rate: 1))
+            })
+    }
+
+    /// True if the action belongs to a gesture other than the space swipe.
+    private func isOtherGesture(_ action: GestureEngine.Action) -> Bool {
+        switch action {
+        case .none, .spaceSwipeBegan, .switchSpace, .spaceSwipeEnded: false
+        default: true
+        }
+    }
+
+    /// One landing spot in each area, and the way to swipe from it.
+    private let areas: [(name: String, x: Double, y: Double, towards: Double)] = [
+        ("volume bar", 0.7, 0.95, 0.54),
+        ("brightness bar", 0.95, 0.5, 0.79),
+        ("timeline strip", 0.3, 0.05, 0.46),
+        ("play/pause corner", 0.95, 0.95, 0.79),
+    ]
+
+    @Test func commandShiftOnEveryAreaOnlySwitchesSpaces() {
+        for area in areas {
+            var engine = GestureEngine()
+            engine.padHeightToWidth = 0.5
+            var actions = [feed(&engine, finger(area.x, area.y), shift: true, strict: true)]
+            actions.append(feed(&engine, finger(area.towards, area.y), at: 0.1, shift: true, strict: true))
+            actions.append(feed(&engine, at: 0.2, shift: true, strict: true))
+            let direction: GestureEngine.SpaceDirection = area.towards < area.x ? .left : .right
+            #expect(actions == [.spaceSwipeBegan, .switchSpace(direction), .spaceSwipeEnded], "\(area.name)")
+            #expect(!actions.contains(where: isOtherGesture), "\(area.name)")
+        }
+    }
+
+    @Test func commandAloneOnEveryAreaDoesItsNormalJob() {
+        var volume = GestureEngine()
+        #expect(feed(&volume, finger(0.7, 0.95), shift: false) == .began(.volume, start: 0.5))
+        #expect(feed(&volume, finger(0.8, 0.95), shift: false) == .setTarget(.volume, 0.55))
+
+        var brightness = GestureEngine()
+        brightness.padHeightToWidth = 0.5
+        #expect(feed(&brightness, finger(0.95, 0.3), shift: false) == .began(.brightness, start: 0.5))
+        #expect(feed(&brightness, finger(0.95, 0.5), shift: false) == .setTarget(.brightness, 0.55))
+
+        var timeline = GestureEngine()
+        #expect(feed(&timeline, finger(0.5, 0.05), shift: false) == .mediaScrubBegan(.position(60, duration: 230)))
+        #expect(feed(&timeline, finger(0.6, 0.05), shift: false) == .mediaScrubMoved(position: 83, duration: 230))
+
+        var corner = GestureEngine()
+        #expect(feed(&corner, finger(0.95, 0.95), at: 0, shift: false) == .playPauseTapBegan)
+        #expect(feed(&corner, at: 0.1, shift: false) == .playPauseTapEnded(toggle: false))
+        #expect(feed(&corner, finger(0.95, 0.95, id: 2), at: 0.2, shift: false) == .playPauseTapBegan)
+        #expect(feed(&corner, at: 0.3, shift: false) == .playPauseTapEnded(toggle: true))
+
+        // None of them ever starts a space swipe.
+        #expect(!volume.isTrackingSpaceSwipe && !brightness.isTrackingSpaceSwipe
+                && !timeline.isTrackingSpaceSwipe && !corner.isTrackingSpaceSwipe)
+    }
+
+    // MARK: Shift pressed or released partway through
+
+    @Test func shiftDuringAVolumeSlideChangesNothing() {
+        var engine = GestureEngine()
+        #expect(feed(&engine, finger(0.6, 0.95), shift: false) == .began(.volume, start: 0.5))
+        // Shift pressed: the slide carries on.
+        #expect(feed(&engine, finger(0.7, 0.95), shift: true) == .setTarget(.volume, 0.55))
+        #expect(engine.activeKind == .volume && !engine.isTrackingSpaceSwipe)
+        // Released again: still the same slide.
+        #expect(feed(&engine, finger(0.8, 0.95), shift: false) == .setTarget(.volume, 0.6))
+        #expect(feed(&engine, shift: true) == .ended(.volume, final: 0.6))
+    }
+
+    @Test func shiftDuringABrightnessSlideChangesNothing() {
+        var engine = GestureEngine()
+        engine.padHeightToWidth = 0.5
+        #expect(feed(&engine, finger(0.95, 0.3), shift: false) == .began(.brightness, start: 0.5))
+        #expect(feed(&engine, finger(0.95, 0.5), shift: true) == .setTarget(.brightness, 0.55))
+        // A big sideways move with Shift held is still brightness, never a space switch.
+        #expect(feed(&engine, finger(0.78, 0.5), shift: true) == .none)
+        #expect(engine.activeKind == .brightness && !engine.isTrackingSpaceSwipe)
+        #expect(feed(&engine, finger(0.95, 0.7), shift: false) == .setTarget(.brightness, 0.6))
+    }
+
+    @Test func shiftDuringAScrubChangesNothing() {
+        var engine = GestureEngine()
+        _ = feed(&engine, finger(0.5, 0.05), shift: false)
+        #expect(feed(&engine, finger(0.6, 0.05), shift: true) == .mediaScrubMoved(position: 83, duration: 230))
+        #expect(engine.isTrackingMediaScrub && !engine.isTrackingSpaceSwipe)
+        #expect(feed(&engine, finger(0.7, 0.05), shift: false) == .mediaScrubMoved(position: 106, duration: 230))
+        #expect(feed(&engine, shift: true) == .mediaScrubEnded(seek: GestureEngine.MediaSeek(trackID: "song", position: 106)))
+    }
+
+    @Test func releasingShiftDuringASwipeNeverStartsAnotherGesture() {
+        // Landed on the volume bar with Command + Shift: a space swipe.
+        var engine = GestureEngine()
+        #expect(feed(&engine, finger(0.7, 0.95), shift: true, strict: true) == .spaceSwipeBegan)
+        // Shift released: the swipe ends, and the finger doesn't become a volume slide.
+        #expect(feed(&engine, finger(0.72, 0.95), shift: false, strict: true) == .spaceSwipeEnded)
+        #expect(feed(&engine, finger(0.85, 0.95), shift: false, strict: true) == .none)
+        #expect(!engine.isActive && !engine.isTrackingSpaceSwipe)
+        // Pressing Shift again doesn't bring the swipe back.
+        #expect(feed(&engine, finger(0.5, 0.95), shift: true, strict: true) == .none)
+    }
+
+    @Test func pressingShiftAfterLandingNeverStartsASwipe() {
+        // Landed with Command alone in the middle (no area): nothing, even with Shift later.
+        var middle = GestureEngine()
+        #expect(feed(&middle, finger(0.5, 0.5), shift: false) == .none)
+        #expect(feed(&middle, finger(0.3, 0.5), shift: true) == .none)
+        #expect(!middle.isTrackingSpaceSwipe)
+
+        // Landed without Command on the volume bar, then Command + Shift: neither volume nor a
+        // swipe, because Shift is held and the keys weren't both held at landing.
+        var late = GestureEngine()
+        #expect(feed(&late, finger(0.7, 0.95), shift: false, command: false) == .none)
+        #expect(feed(&late, finger(0.72, 0.95), shift: true, strict: true) == .none)
+        #expect(feed(&late, finger(0.5, 0.95), shift: true, strict: true) == .none)
+        #expect(!late.isActive && !late.isTrackingSpaceSwipe)
+    }
+
+    // MARK: Play/pause corner and Shift
+
+    @Test func doubleTapWithShiftHeldDoesNothing() {
+        var engine = GestureEngine()
+        var actions: [GestureEngine.Action] = []
+        actions.append(feed(&engine, finger(0.95, 0.95), at: 0, shift: true, strict: true))
+        actions.append(feed(&engine, at: 0.1, shift: true, strict: true))
+        actions.append(feed(&engine, finger(0.95, 0.95, id: 2), at: 0.2, shift: true, strict: true))
+        actions.append(feed(&engine, at: 0.3, shift: true, strict: true))
+        #expect(!actions.contains(.playPauseTapEnded(toggle: true)))
+        #expect(!actions.contains(.playPauseTapBegan))
+    }
+
+    @Test func shiftPressedDuringATapSpoilsIt() {
+        var engine = GestureEngine()
+        // First tap is fine; Shift is pressed while the second finger is down.
+        #expect(feed(&engine, finger(0.95, 0.95), at: 0, shift: false) == .playPauseTapBegan)
+        #expect(feed(&engine, at: 0.1, shift: false) == .playPauseTapEnded(toggle: false))
+        #expect(feed(&engine, finger(0.95, 0.95, id: 2), at: 0.2, shift: false) == .playPauseTapBegan)
+        #expect(feed(&engine, finger(0.95, 0.95, id: 2), at: 0.22, shift: true) == .none)
+        #expect(feed(&engine, at: 0.3, shift: false) == .playPauseTapEnded(toggle: false))
+    }
+
+    @Test func shiftChangingBetweenTheTapsBreaksTheDoubleTap() {
+        // Seen on a touch frame between the taps.
+        var framed = GestureEngine()
+        #expect(feed(&framed, finger(0.95, 0.95), at: 0, shift: false) == .playPauseTapBegan)
+        #expect(feed(&framed, at: 0.1, shift: false) == .playPauseTapEnded(toggle: false))
+        _ = feed(&framed, at: 0.15, shift: true)
+        #expect(feed(&framed, finger(0.95, 0.95, id: 2), at: 0.2, shift: false) == .playPauseTapBegan)
+        #expect(feed(&framed, at: 0.3, shift: false) == .playPauseTapEnded(toggle: false))
+
+        // Seen by the watchdog between the taps (no touch frames then).
+        var ticked = GestureEngine()
+        #expect(feed(&ticked, finger(0.95, 0.95), at: 0, shift: false) == .playPauseTapBegan)
+        #expect(feed(&ticked, at: 0.1, shift: false) == .playPauseTapEnded(toggle: false))
+        _ = ticked.tick(now: 0.15, commandHeld: true, shiftHeld: true)
+        #expect(!ticked.isWaitingForSecondTap)
+        #expect(feed(&ticked, finger(0.95, 0.95, id: 2), at: 0.2, shift: false) == .playPauseTapBegan)
+        #expect(feed(&ticked, at: 0.3, shift: false) == .playPauseTapEnded(toggle: false))
+
+        // A Command + Shift tap in between (a swipe that didn't move) breaks it too.
+        var swiped = GestureEngine()
+        _ = feed(&swiped, finger(0.95, 0.95), at: 0, shift: false)
+        _ = feed(&swiped, at: 0.1, shift: false)
+        #expect(feed(&swiped, finger(0.95, 0.95, id: 2), at: 0.15, shift: true) == .spaceSwipeBegan)
+        #expect(feed(&swiped, at: 0.2, shift: true) == .spaceSwipeEnded)
+        #expect(feed(&swiped, finger(0.95, 0.95, id: 3), at: 0.25, shift: false) == .playPauseTapBegan)
+        #expect(feed(&swiped, at: 0.3, shift: false) == .playPauseTapEnded(toggle: false))
     }
 }

@@ -74,7 +74,7 @@ struct MenuBarView: View {
 
             Divider()
 
-            Button("Quit TrackpadVolume") {
+            Button("Quit TrackDeck") {
                 model.shutdown()
                 NSApplication.shared.terminate(nil)
             }

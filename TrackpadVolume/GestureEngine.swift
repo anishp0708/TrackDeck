@@ -16,8 +16,6 @@ nonisolated struct GestureEngine {
         case volumeBar
         case playPauseCorner
         case brightnessBar
-        /// The middle of the pad, for switching spaces with Command + Shift.
-        case spaceZone
         /// The bottom edge, for scrubbing through media.
         case mediaBar
     }
@@ -152,9 +150,14 @@ nonisolated struct GestureEngine {
         let fingerID: Int
     }
 
-    /// Where a finger first landed. Decided once, from the first frame it appears in.
+    /// What a finger is for. Decided once, from the first frame it appears in, and kept until
+    /// it lifts, so pressing or releasing a key later never turns it into something else.
     private enum Landing {
-        /// Inside this area, and not yet used for a slide or tap.
+        /// Landed with Command + Shift held (and no Control or Option): a space swipe,
+        /// wherever it is on the pad.
+        case spaceSwipe
+        /// Landed inside this area without Command + Shift, and not yet used for a slide or
+        /// tap. These need Command without Shift.
         case area(Area)
         /// Outside every area, or already used: can't start anything.
         case notEligible
@@ -216,9 +219,6 @@ nonisolated struct GestureEngine {
         if point.x >= GestureConstants.zoneMinX && point.y >= GestureConstants.zoneMinY {
             return .volumeBar
         }
-        if isInSpaceZone(point) {
-            return .spaceZone
-        }
         if point.x >= GestureConstants.mediaZoneMinX && point.x < GestureConstants.mediaZoneMaxX
             && point.y >= GestureConstants.mediaZoneMinY && point.y <= GestureConstants.mediaZoneMaxY {
             return .mediaBar
@@ -235,11 +235,6 @@ nonisolated struct GestureEngine {
         point.y <= GestureConstants.mediaTrackingMaxY
     }
 
-    static func isInSpaceZone(_ point: TouchPoint) -> Bool {
-        point.x >= GestureConstants.spaceZoneMinX && point.x <= GestureConstants.spaceZoneMaxX
-            && point.y >= GestureConstants.spaceZoneMinY && point.y <= GestureConstants.spaceZoneMaxY
-    }
-
     /// Volume bar.
     static func isInStartZone(_ point: TouchPoint) -> Bool {
         area(for: point) == .volumeBar
@@ -254,7 +249,7 @@ nonisolated struct GestureEngine {
         switch area(for: point) {
         case .volumeBar: .volume
         case .brightnessBar: .brightness
-        case .playPauseCorner, .spaceZone, .mediaBar, nil: nil
+        case .playPauseCorner, .mediaBar, nil: nil
         }
     }
 
@@ -290,8 +285,9 @@ nonisolated struct GestureEngine {
     /// - Parameters:
     ///   - frame: fingers currently touching one trackpad.
     ///   - commandHeld: live state of the Command key.
-    ///   - shiftHeld: live state of the Shift key (only used for switching spaces).
-    ///   - controlOrOptionHeld: Control or Option is held (only used for switching spaces).
+    ///   - shiftHeld: live state of the Shift key. With Command + Shift held when a finger
+    ///     lands, it can only switch spaces; the other gestures need Command without Shift.
+    ///   - controlOrOptionHeld: Control or Option is held (stops a space swipe or a scrub).
     ///   - now: current time in seconds (any steady clock), used for timing taps and the
     ///     safety timeout.
     ///   - currentVolume: the system volume; only called when a volume slide starts (and not
@@ -309,15 +305,16 @@ nonisolated struct GestureEngine {
         currentBrightness: () -> Double? = { nil },
         currentMedia: () -> MediaStart = { .unavailable }
     ) -> Action {
-        let newFingers = updateFingerHistory(with: frame)
+        let newFingers = updateFingerHistory(
+            with: frame, spaceKeysHeld: commandHeld && shiftHeld && !controlOrOptionHeld)
         if !commandHeld {
             carried = nil
             carriedMedia = nil
         }
-        updateFirstTap(frame, newFingers: newFingers, commandHeld: commandHeld, now: now)
+        updateFirstTap(frame, newFingers: newFingers, commandHeld: commandHeld, shiftHeld: shiftHeld, now: now)
 
         if cornerTap != nil {
-            return processCornerTap(frame, commandHeld: commandHeld, now: now)
+            return processCornerTap(frame, commandHeld: commandHeld, shiftHeld: shiftHeld, now: now)
         }
 
         if spaceSwipe != nil {
@@ -386,11 +383,27 @@ nonisolated struct GestureEngine {
             return .none
         }
         let key = FingerKey(deviceID: frame.deviceID, fingerID: finger.id)
-        guard case .area(let area)? = fingerLandings[key] else { return .none }
+        guard let landing = fingerLandings[key] else { return .none }
 
         // Whatever happens next, this finger can't start anything else until it lifts.
         fingerLandings[key] = .notEligible
         lastFrameTime = now
+
+        let area: Area
+        switch landing {
+        case .notEligible:
+            return .none
+        case .spaceSwipe:
+            // Landed with both keys held: a space swipe, wherever it is. Both keys must still
+            // be held now, with nothing else.
+            guard newFingers.contains(key), shiftHeld, !controlOrOptionHeld else { return .none }
+            spaceSwipe = SpaceSwipe(deviceID: frame.deviceID, fingerID: finger.id, start: finger)
+            return .spaceSwipeBegan
+        case .area(let landedIn):
+            // Volume, brightness, the timeline and the corner need Command without Shift.
+            guard !shiftHeld else { return .none }
+            area = landedIn
+        }
 
         let kind: Kind
         switch area {
@@ -401,11 +414,6 @@ nonisolated struct GestureEngine {
             cornerTap = CornerTap(deviceID: frame.deviceID, fingerID: finger.id, landedAt: now,
                               start: finger, isSecondTap: firstTap != nil)
             return .playPauseTapBegan
-        case .spaceZone:
-            // Both keys must already be held when the finger lands, with nothing else.
-            guard newFingers.contains(key), shiftHeld, !controlOrOptionHeld else { return .none }
-            spaceSwipe = SpaceSwipe(deviceID: frame.deviceID, fingerID: finger.id, start: finger)
-            return .spaceSwipeBegan
         case .mediaBar:
             // Command alone: Shift, Control or Option means it's meant for something else.
             guard !shiftHeld, !controlOrOptionHeld, Self.isInMediaTrackingZone(finger) else { return .none }
@@ -438,7 +446,8 @@ nonisolated struct GestureEngine {
     }
 
     /// Watches the finger in the play/pause corner until it lifts.
-    private mutating func processCornerTap(_ frame: TouchFrame, commandHeld: Bool, now: Double) -> Action {
+    private mutating func processCornerTap(_ frame: TouchFrame, commandHeld: Bool, shiftHeld: Bool,
+                                           now: Double) -> Action {
         guard var tap = cornerTap, frame.deviceID == tap.deviceID else { return .none }
         lastFrameTime = now
 
@@ -446,7 +455,7 @@ nonisolated struct GestureEngine {
         let tooLong = now - tap.landedAt > GestureConstants.playPauseTapMaxDuration
 
         // Any broken rule spoils the tap for good, even if things look fine again later.
-        if !commandHeld || frame.touches.count > 1 || tooLong {
+        if !commandHeld || shiftHeld || frame.touches.count > 1 || tooLong {
             tap.stillValid = false
         }
         if let finger {
@@ -477,12 +486,12 @@ nonisolated struct GestureEngine {
         return .playPauseTapEnded(toggle: false)
     }
 
-    /// Resets the double-tap count when the gap is too long, Command is released, or any
-    /// other touch happens between the taps.
+    /// Resets the double-tap count when the gap is too long, Command is released, Shift is
+    /// pressed, or any other touch happens between the taps.
     private mutating func updateFirstTap(_ frame: TouchFrame, newFingers: Set<FingerKey>,
-                                         commandHeld: Bool, now: Double) {
+                                         commandHeld: Bool, shiftHeld: Bool, now: Double) {
         guard let first = firstTap else { return }
-        if !commandHeld || now - first.liftedAt > GestureConstants.playPauseDoubleTapWindow {
+        if !commandHeld || shiftHeld || now - first.liftedAt > GestureConstants.playPauseDoubleTapWindow {
             firstTap = nil
             return
         }
@@ -665,7 +674,8 @@ nonisolated struct GestureEngine {
             carriedMedia = nil
         }
         if let first = firstTap,
-           !commandHeld || now - first.liftedAt > GestureConstants.playPauseDoubleTapWindow {
+           !commandHeld || shiftHeld || now - first.liftedAt > GestureConstants.playPauseDoubleTapWindow {
+            // Shift pressed between the taps also breaks the double tap.
             firstTap = nil
         }
         let stale = now - lastFrameTime > GestureConstants.frameTimeout
@@ -685,7 +695,7 @@ nonisolated struct GestureEngine {
                 cornerTap = nil
                 return .playPauseTapEnded(toggle: false)
             }
-            if !commandHeld { cornerTap?.stillValid = false }
+            if !commandHeld || shiftHeld { cornerTap?.stillValid = false }
             return .none
         }
         guard active != nil else { return .none }
@@ -725,9 +735,9 @@ nonisolated struct GestureEngine {
         return .ended(gesture.kind, final: finalPercent.map { $0 / 100 })
     }
 
-    /// Records where each finger first landed and forgets fingers that lifted.
-    /// Returns the fingers that appeared in this frame.
-    private mutating func updateFingerHistory(with frame: TouchFrame) -> Set<FingerKey> {
+    /// Records what each finger is for, from where it first landed and the keys held then,
+    /// and forgets fingers that lifted. Returns the fingers that appeared in this frame.
+    private mutating func updateFingerHistory(with frame: TouchFrame, spaceKeysHeld: Bool) -> Set<FingerKey> {
         let present = Set(frame.touches.map { FingerKey(deviceID: frame.deviceID, fingerID: $0.id) })
 
         // Forget fingers from this trackpad that are no longer touching.
@@ -735,12 +745,15 @@ nonisolated struct GestureEngine {
             fingerLandings[key] = nil
         }
 
-        // The area is decided once, from the first frame the finger appears in.
+        // Decided once, from the first frame the finger appears in. With Command + Shift
+        // held it's a space swipe anywhere on the pad; otherwise its area decides.
         var newFingers: Set<FingerKey> = []
         for touch in frame.touches {
             let key = FingerKey(deviceID: frame.deviceID, fingerID: touch.id)
             if fingerLandings[key] == nil {
-                fingerLandings[key] = Self.area(for: touch).map(Landing.area) ?? .notEligible
+                fingerLandings[key] = spaceKeysHeld
+                    ? .spaceSwipe
+                    : Self.area(for: touch).map(Landing.area) ?? .notEligible
                 newFingers.insert(key)
             }
         }

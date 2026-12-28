@@ -31,7 +31,7 @@
       "kind": "group",
       "name": "Products",
       "children": [
-        { "path": "<PRODUCTS>/TrackpadVolume.app", "id": "000000000000000000000120", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/TrackDeck.app", "id": "000000000000000000000120", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/TrackpadVolumeTests.xctest", "id": "E6A12EF830E00C7D0029C927", "type": "wrapper.cfbundle", "index": false },
         { "path": "<PRODUCTS>/MediaRemoteAdapter.framework", "id": "E6E961EA30E21F29003BB58D", "type": "wrapper.framework", "index": false, "target-membership": [ { "build-phase": "TrackpadVolume/copy/Embed Frameworks", "code-sign-on-copy": true, "header-preservation": "remove-on-copy" } ] },
       ],
@@ -41,7 +41,7 @@
     {
       "name": "TrackpadVolume",
       "id": "000000000000000100000000",
-      "product": "Products/TrackpadVolume.app",
+      "product": "Products/TrackDeck.app",
       "product-type": "application",
       "dependencies": [
         "MediaRemoteAdapter",
@@ -65,6 +65,7 @@
         "ENABLE_HARDENED_RUNTIME": "YES",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_KEY_CFBundleDisplayName": "TrackDeck",
         "INFOPLIST_KEY_LSUIElement": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]": "YES",
@@ -80,7 +81,8 @@
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "@executable_path/../Frameworks",
         "MARKETING_VERSION": "1.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.anishp.TrackpadVolume",
-        "PRODUCT_NAME": "TrackpadVolume",
+        "PRODUCT_MODULE_NAME": "TrackpadVolume",
+        "PRODUCT_NAME": "TrackDeck",
         "REGISTER_APP_GROUPS": "YES",
         "SDKROOT": "macosx",
         "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
@@ -126,7 +128,7 @@
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "5.0",
         "TARGETED_DEVICE_FAMILY": "1,2,7",
-        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/TrackpadVolume.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/TrackpadVolume",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/TrackDeck.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/TrackDeck",
         "XROS_DEPLOYMENT_TARGET": "27.3",
       },
     }, {

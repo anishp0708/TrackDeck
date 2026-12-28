@@ -111,7 +111,7 @@ final class VolumeController {
         if status == noErr {
             defaultDeviceListener = block
         } else {
-            print("TrackpadVolume: could not listen for output device changes (\(status))")
+            print("TrackDeck: could not listen for output device changes (\(status))")
         }
     }
 
@@ -345,7 +345,7 @@ nonisolated enum CoreAudioVolume {
         let status = AudioObjectSetPropertyData(
             id, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &newValue)
         if status != noErr {
-            print("TrackpadVolume: failed to set volume (\(status))")
+            print("TrackDeck: failed to set volume (\(status))")
         }
         return status == noErr
     }
@@ -365,7 +365,7 @@ nonisolated enum CoreAudioVolume {
         let status = AudioObjectSetPropertyData(
             id, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &newValue)
         if status != noErr {
-            print("TrackpadVolume: failed to change mute (\(status))")
+            print("TrackDeck: failed to change mute (\(status))")
         }
         return status == noErr
     }

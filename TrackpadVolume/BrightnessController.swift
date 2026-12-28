@@ -61,13 +61,13 @@ nonisolated enum DisplayBrightness {
     private static let api: API? = {
         // The handle is intentionally never closed: the framework stays loaded for the app's life.
         guard let handle = dlopen(frameworkPath, RTLD_NOW) else {
-            print("TrackpadVolume: couldn't load DisplayServices; brightness control unavailable")
+            print("TrackDeck: couldn't load DisplayServices; brightness control unavailable")
             return nil
         }
         guard let get = dlsym(handle, "DisplayServicesGetBrightness"),
               let set = dlsym(handle, "DisplayServicesSetBrightness"),
               let canChange = dlsym(handle, "DisplayServicesCanChangeBrightness") else {
-            print("TrackpadVolume: DisplayServices brightness functions missing")
+            print("TrackDeck: DisplayServices brightness functions missing")
             return nil
         }
         return API(get: unsafeBitCast(get, to: GetBrightness.self),
@@ -109,7 +109,7 @@ nonisolated enum DisplayBrightness {
         let clamped = min(max(value, minimum), 1)
         let status = api.set(display, Float(clamped))
         if status != 0 {
-            print("TrackpadVolume: DisplayServicesSetBrightness failed (\(status))")
+            print("TrackDeck: DisplayServicesSetBrightness failed (\(status))")
         }
         return status == 0
     }

@@ -1,22 +1,25 @@
-# TrackpadVolume
+# TrackDeck
 
-A small macOS menu bar app that turns the edges of your trackpad into volume and
-brightness sliders, with a play/pause button in the top-right corner, lets you swipe in the
-middle to switch desktop spaces, and lets you scrub through whatever media is playing along
-the bottom edge.
+A small macOS menu bar app that adds trackpad gestures while you hold Command: the edges
+of your trackpad become volume and brightness sliders, the top-right corner becomes a
+play/pause button, the bottom edge scrubs through whatever media is playing, and adding
+Shift lets you swipe anywhere to switch desktop spaces.
 
 ```
+ With Command:
  ┌──────────────────────────────┬────────────┬──────┐
  │                              │ volume bar │ play │  top 15%
  │                              └────────────┼──────┤
- │         ┌──────────────────────────┐      │ bri- │
- │         │      switch spaces       │      │ ght- │
- │         │  (Command + Shift swipe) │      │ ness │
- │         └──────────────────────────┘      │      │
+ │                                           │ bri- │
+ │                                           │ ght- │
+ │                                           │ ness │
+ │                                           │      │
  ├───────────────────────────────────────────┤      │
  │        scrub media (Command, slide)       │      │  bottom 15%
  └───────────────────────────────────────────┴──────┘
                                  half way     90%
+
+ With Command + Shift: the whole trackpad switches spaces.
 ```
 
 - **Volume:** hold **Command**, put one finger on the top strip (from the middle of the
@@ -27,11 +30,11 @@ the bottom edge.
   playing, or play it again if it's paused. A single tap does nothing. The widget shows
   **Playing** or **Paused** once the app confirms it, "Play/Pause" if that can't be read,
   and "Nothing playing" (and does nothing) when there's nothing to play.
-- **Switch spaces:** hold **Command** and **Shift**, put one finger near the middle of the
-  trackpad, and swipe: left moves to the space on the left, right moves to the space on the
-  right. One swipe moves one space; lift and swipe again for another. It only changes which
-  desktop you're looking at and never moves a window. The finger must land in the middle
-  area, but the swipe can then run anywhere.
+- **Switch spaces:** hold **Command** and **Shift**, put one finger anywhere on the
+  trackpad (edges and corners too), and swipe: left moves to the space on the left, right
+  moves to the space on the right. One swipe moves one space; lift and swipe again for
+  another. It only changes which desktop you're looking at and never moves a window.
+  Command + Shift + click still clicks normally.
   Quick swipes all count: swipe twice in a row and it moves two spaces by itself, one after
   the other, even if the first slide is still running. You don't need to let go of Command
   and Shift in between. A swipe the other way cancels one that's still waiting.
@@ -42,11 +45,16 @@ the bottom edge.
   while still holding Command to keep going. To cancel, let go of Command or put down a
   second finger before lifting; the media stays where it was.
 
-The areas never overlap. Where your finger first lands decides what it does until you
-lift it: a volume slide can run through the corner to the edge, and a brightness slide can
-run up through the corner to the top, without ever playing or pausing. A space swipe can cross any of
-the other areas and only switches spaces, and a media scrub can run into the brightness bar
-and up to about a third of the way up the pad and only scrubs.
+The areas never overlap. Where your finger first lands, and which keys are held at that
+moment, decide what it does until you lift it. With Command + Shift, only a space swipe can
+start, wherever the finger lands; volume, brightness, scrubbing and play/pause need Command
+without Shift. Pressing or letting go of Shift partway never turns one gesture into another:
+Shift during a volume or brightness slide lets it carry on, and a corner double tap with
+Shift held (or Shift changing between the taps) does nothing. A volume slide can run through
+the corner to the edge, and a brightness slide can run up through the corner to the top,
+without ever playing or pausing. A space swipe can cross any area and only switches spaces,
+and a media scrub can run into the brightness bar and up to about a third of the way up the
+pad and only scrubs.
 
 Values glide in whole-percent steps, a small widget shows the level at the top of the
 screen, and the pointer stays hidden and still while you slide. Without Command, the
@@ -100,7 +108,7 @@ trackpad works normally.
 3. Hold Command, touch the top strip of the trackpad, and slide left or right to change
    the volume. Or touch the right edge and slide up or down to change the brightness. Or
    double-tap the top-right corner to play or pause.
-4. Hold Command and Shift and swipe sideways in the middle of the trackpad to switch spaces.
+4. Hold Command and Shift and swipe sideways anywhere on the trackpad to switch spaces.
 5. Hold Command and slide along the bottom edge to scrub through what's playing.
 6. Click the menu bar icon to change sensitivity, turn the gestures off, or quit.
 
@@ -112,13 +120,14 @@ Requirements: a Mac with a trackpad, macOS 27 or later, and Xcode 27 or later.
 2. Select the **TrackpadVolume** target, open **Signing & Capabilities**, and choose your
    own **Team** (a free Personal Team is fine). Signing with a team keeps macOS from
    asking for the Accessibility permission again after every rebuild.
-3. Choose the **TrackpadVolume** scheme and **My Mac**, then press **⌘R**.
+3. Choose the **TrackpadVolume** scheme and **My Mac**, then press **⌘R**. (The project,
+   target and scheme keep their original name; the app they build is TrackDeck.app.)
 
 Unit tests for the gesture logic run with **⌘U**.
 
 ## Accessibility permission
 
-TrackpadVolume needs the **Accessibility** permission to keep the pointer still while you
+TrackDeck needs the **Accessibility** permission to keep the pointer still while you
 change the volume or brightness or switch spaces, to stop the play/pause taps from also
 clicking, to send the space-switching shortcuts, and to press the Play/Pause key when the
 media helper isn't available. The first time it runs, macOS asks for it; you can also allow it in

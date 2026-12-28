@@ -115,7 +115,7 @@ nonisolated final class PointerLock: @unchecked Sendable {
             callback: pointerTapCallback,
             userInfo: Unmanaged.passUnretained(self).toOpaque())
         else {
-            print("TrackpadVolume: couldn't create the pointer event tap")
+            print("TrackDeck: couldn't create the pointer event tap")
             return false
         }
         CGEvent.tapEnable(tap: port, enable: false)
@@ -389,7 +389,7 @@ nonisolated private enum BackgroundCursor {
         guard let connectionSymbol = dlsym(searchAll, "_CGSDefaultConnection"),
               let setPropertySymbol = dlsym(searchAll, "CGSSetConnectionProperty")
         else {
-            print("TrackpadVolume: background pointer hiding unavailable")
+            print("TrackDeck: background pointer hiding unavailable")
             return false
         }
         let defaultConnection = unsafeBitCast(connectionSymbol, to: DefaultConnectionFunction.self)
@@ -398,7 +398,7 @@ nonisolated private enum BackgroundCursor {
         let result = setProperty(connection, connection, "SetsCursorInBackground" as CFString,
                                  true as CFBoolean)
         if result != 0 {
-            print("TrackpadVolume: background pointer hiding refused (\(result))")
+            print("TrackDeck: background pointer hiding refused (\(result))")
         }
         return result == 0
     }()

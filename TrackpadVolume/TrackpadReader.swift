@@ -231,7 +231,7 @@ final class TrackpadReader {
             if result == 0 {
                 started += 1
             } else {
-                print("TrackpadVolume: MTDeviceStart failed (\(result))")
+                print("TrackDeck: MTDeviceStart failed (\(result))")
             }
         }
         devices = list
@@ -301,7 +301,7 @@ final class TrackpadReader {
             let valid = -0.1...1.1
             for touch in frame.touches where !valid.contains(touch.x) || !valid.contains(touch.y) {
                 layoutLooksWrong = true
-                print("TrackpadVolume: touch out of range (\(touch.x), \(touch.y)); struct layout may be wrong")
+                print("TrackDeck: touch out of range (\(touch.x), \(touch.y)); struct layout may be wrong")
                 break
             }
         }
@@ -332,7 +332,7 @@ final class TrackpadReader {
 
     private func installDeviceNotifications() {
         guard let port = IONotificationPortCreate(kIOMainPortDefault) else {
-            print("TrackpadVolume: couldn't watch for trackpad connections")
+            print("TrackDeck: couldn't watch for trackpad connections")
             return
         }
         IONotificationPortSetDispatchQueue(port, DispatchQueue.main)
@@ -349,7 +349,7 @@ final class TrackpadReader {
                 // because startDevices() already handles them.
                 drain(iterator)
             } else {
-                print("TrackpadVolume: IOServiceAddMatchingNotification failed (\(result))")
+                print("TrackDeck: IOServiceAddMatchingNotification failed (\(result))")
             }
         }
     }
