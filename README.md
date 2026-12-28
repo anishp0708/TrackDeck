@@ -44,8 +44,8 @@ Shift lets you swipe sideways anywhere to switch desktop spaces, or up and down 
   finger, in the direction set by **Natural scrolling** in System Settings › Trackpad. The
   pointer is locked from the moment your finger lands until you lift it, and every scroll
   event, glide included, goes to that spot, so the scroll stays in the window it started
-  in. (While a Command + Shift finger is down, the real pointer is hidden and an identical,
-  still picture of it is shown in its place; see Notes.) Moving slowly, the page moves exactly as far as your finger (worked
+  in. (While a Command + Shift finger is down, the real pointer is hidden and an identical
+  picture of it is shown in its place; see Notes.) Moving slowly, the page moves exactly as far as your finger (worked
   out from the trackpad's and the screen's real sizes); moving fast, it goes further, like a
   real trackpad. Lift while still moving and it glides and slows down like a normal
   two-finger scroll, even if you let go of Command and Shift; stop before lifting and it
@@ -133,9 +133,24 @@ trackpad works normally.
   length, or media that doesn't allow skipping it says "Can't skip this"; and nothing is
   changed. If the track changes while you slide, the jump is cancelled. The Sensitivity
   setting doesn't affect scrubbing.
+- **Pointer animation:** during a Command + Shift swipe or scroll the pointer stretches
+  toward your finger like soft rubber, with its far end staying put. It grows quickly at
+  first, then gets harder to pull, up to about 1.6 times its length, and gets a little
+  thinner as it lengthens. It only starts once the swipe's direction is decided. Sideways
+  it stays stretched while your finger is down, and the space switches at exactly the same
+  moment as without it. Up and down it stretches while you scroll and stays stretched if
+  your finger holds still; changing direction passes smoothly through normal. When you lift,
+  it springs back to its exact shape with one small, soft overshoot in about 0.35 s, even
+  while the page is still gliding. The pointer is free the moment you lift, and moving it
+  during the spring back ends the animation at once. A swipe during the spring back carries
+  on from the current shape. It's a real spring, worked out from the time that has passed,
+  so it looks the same at 60 and 120 frames a second, and it never holds up the scroll or
+  the space switch. With **Reduce Motion** on (System Settings › Accessibility › Display),
+  or **Pointer animation** off in the menu, the pointer just stays still. Every number for
+  it is in `GestureConstants` (Settings.swift), under "Pointer stretch".
 - Menu bar icon that shows the current volume, plus a menu with the output device,
-  volume, brightness, an Enabled switch, Sensitivity and Scroll speed sliders and live
-  touch data.
+  volume, brightness, an Enabled switch, Sensitivity and Scroll speed sliders, a Pointer
+  animation switch (on by default) and live touch data.
 - Runs in the background with no Dock icon or window.
 
 ## How to use
@@ -197,9 +212,14 @@ the permission is granted. Volume and brightness control themselves work without
   swallowed. So while a gesture holds the pointer, the app puts it back on the locked spot
   on every movement, touch frame and (while scrolling) screen refresh. That alone still
   lets it twitch by a few points, so during a Command + Shift touch the real pointer is
-  hidden and a still picture of it (the same shape, at your Pointer size setting) is shown
-  in its place; clicks and scrolls pass straight through the picture. When you lift, the
-  real pointer comes back on exactly that spot.
+  hidden and a picture of it (the same shape, at your Pointer size setting, drawn sharply
+  for the screen) is shown in its place; that picture is what stretches. It shows on every
+  space and display and next to full-screen apps, stays put while spaces slide, and clicks
+  and scrolls pass straight through it. The picture always appears before the real pointer
+  is hidden, and the real pointer always comes back (on exactly that spot) before the
+  picture goes: on lift, letting go of a key, a second finger, a click, touch data stopping,
+  sleep, quit or turning the app off. If the pointer's image can't be read, no picture is
+  shown and the real pointer stays visible.
 - Some outputs (for example many HDMI displays) have no software volume control; the app
   shows this instead of changing anything. Likewise, brightness only works on the built-in
   display; with the lid closed the widget shows "No brightness control".

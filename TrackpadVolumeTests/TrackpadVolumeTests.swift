@@ -2588,3 +2588,222 @@ struct ScrollMotionTests {
         }
     }
 }
+
+// MARK: - Pointer stretch
+
+struct PointerStretchTests {
+    /// The unstretched picture: 20 × 30 points at (100, 200), y up.
+    private let base = CGRect(x: 100, y: 200, width: 20, height: 30)
+    private let maxStretch = GestureConstants.pointerStretchMax
+
+    private func pull(_ axis: PointerStretch.Axis, _ distance: Double) -> PointerStretch.Pull {
+        PointerStretch.Pull(axis: axis, distance: distance)
+    }
+
+    /// Lands, follows `pull` for `seconds` at `hz`, and returns the stretch.
+    private func held(_ pull: PointerStretch.Pull, for seconds: Double = 0.5, hz: Double = 120,
+                      settings: PointerStretch.Settings = .init()) -> PointerStretch {
+        var stretch = PointerStretch(settings: settings)
+        stretch.fingerLanded()
+        stretch.follow(pull)
+        for _ in 0..<Int((seconds * hz).rounded()) { stretch.step(1 / hz) }
+        return stretch
+    }
+
+    @Test func stretchesTowardTheSwipeWithTheFarEndStill() {
+        let right = held(pull(.horizontal, 0.1)).frame(for: base)
+        #expect(right.width > base.width * 1.4)
+        #expect(abs(right.minX - base.minX) < 1e-9)        // the left end stays put
+        let left = held(pull(.horizontal, -0.1)).frame(for: base)
+        #expect(left.width > base.width * 1.4)
+        #expect(abs(left.maxX - base.maxX) < 1e-9)         // the right end stays put
+        let up = held(pull(.vertical, 0.1)).frame(for: base)
+        #expect(up.height > base.height * 1.4)
+        #expect(abs(up.minY - base.minY) < 1e-9)           // the bottom stays put (y up)
+        let down = held(pull(.vertical, -0.1)).frame(for: base)
+        #expect(down.height > base.height * 1.4)
+        #expect(abs(down.maxY - base.maxY) < 1e-9)         // the top stays put
+        // Each gets a little thinner, about its own middle.
+        #expect(right.height < base.height && abs(right.midY - base.midY) < 1e-9)
+        #expect(up.width < base.width && abs(up.midX - base.midX) < 1e-9)
+    }
+
+    @Test func growsQuicklyThenHarderUpToTheLongestStretch() {
+        let stretch = PointerStretch()
+        let targets = [0.01, 0.03, 0.06, 0.12, 0.3, 1, 5].map {
+            stretch.stretchTarget(for: pull(.horizontal, $0)).dx
+        }
+        #expect(targets == targets.sorted())
+        // Quick at first: a third of the way after only 0.03 of the pad.
+        #expect(targets[1] > maxStretch / 3)
+        // Then harder: never past the longest stretch (1.6 times as long), even pulled far.
+        #expect(targets.allSatisfy { $0 <= maxStretch + 1e-12 })
+        #expect(abs(targets.last! - maxStretch) < 1e-6)
+        let longest = held(pull(.horizontal, 5), for: 1).frame(for: base)
+        #expect(abs(longest.width / base.width - (1 + maxStretch)) < 0.01)
+        #expect(longest.height < base.height * 0.92 && longest.height > base.height * 0.85)
+    }
+
+    @Test func staysStretchedWhileTheFingerIsStill() {
+        var stretch = held(pull(.vertical, 0.08), for: 0.6)   // long enough to have caught up
+        let before = stretch.stretch
+        for _ in 0..<120 { stretch.step(1.0 / 120) }       // one more second, finger still
+        #expect(abs(stretch.stretch.dy - before.dy) < 1e-6)
+        #expect(stretch.phase == .following)
+        #expect(abs(stretch.stretch.dy - stretch.stretchTarget(for: pull(.vertical, 0.08)).dy) < 1e-6)
+    }
+
+    @Test func springsBackExactlyToTheStartWithOneSmallOvershoot() {
+        var stretch = held(pull(.horizontal, 0.2))
+        stretch.end(.lift)
+        #expect(stretch.phase == .springingBack && stretch.showsPicture)
+        var time = 0.0
+        var deepest = 0.0
+        var crossings = 0
+        var previous = stretch.stretch.dx
+        while stretch.phase != .idle && time < 2 {
+            stretch.step(1.0 / 120)
+            time += 1.0 / 120
+            deepest = min(deepest, stretch.stretch.dx)
+            if (previous > 0) != (stretch.stretch.dx > 0) && stretch.phase != .idle { crossings += 1 }
+            previous = stretch.stretch.dx
+        }
+        // About 0.35 s, one small overshoot, then exactly normal.
+        #expect(time > 0.25 && time < 0.42)
+        #expect(deepest < 0 && -deepest < 0.1 * maxStretch)
+        #expect(crossings <= 2)
+        #expect(stretch.stretch == .zero && stretch.velocity == .zero)
+        #expect(stretch.frame(for: base) == base)
+        #expect(!stretch.showsPicture)
+    }
+
+    @Test func changingDirectionPassesSmoothlyThroughNormal() {
+        var stretch = held(pull(.vertical, 0.08), for: 0.3)
+        var values: [Double] = [stretch.stretch.dy]
+        // The finger moves back down past where it landed.
+        for step in 1...60 {
+            stretch.follow(pull(.vertical, 0.08 - Double(step) * 0.003))
+            stretch.step(1.0 / 120)
+            values.append(stretch.stretch.dy)
+        }
+        #expect(values.first! > 0 && values.last! < -0.3)
+        // No jumps: never more than a small change from one frame to the next.
+        for (a, b) in zip(values, values.dropFirst()) { #expect(abs(b - a) < 0.08) }
+    }
+
+    @Test func swipingAgainDuringTheSpringBackCarriesOnFromTheCurrentShape() {
+        var stretch = held(pull(.horizontal, 0.2))
+        stretch.end(.lift)
+        for _ in 0..<12 { stretch.step(1.0 / 120) }       // 0.1 s into the spring back
+        let shape = stretch.stretch
+        let speed = stretch.velocity
+        stretch.fingerLanded()                             // a new Command + Shift touch
+        #expect(stretch.stretch == shape && stretch.velocity == speed)
+        #expect(stretch.showsPicture)
+        // Undecided: the spring carries on as it was; no restart from normal.
+        var reference = stretch
+        stretch.follow(nil)
+        stretch.step(1.0 / 120)
+        reference.step(1.0 / 120)
+        #expect(stretch.stretch == reference.stretch)
+        // Decided the other way: it moves smoothly from where it is.
+        let before = stretch.stretch.dx
+        stretch.follow(pull(.horizontal, -0.2))
+        stretch.step(1.0 / 120)
+        #expect(abs(stretch.stretch.dx - before) < 0.08)
+        for _ in 0..<60 { stretch.step(1.0 / 120) }
+        #expect(stretch.stretch.dx < -0.5)
+    }
+
+    @Test func noStretchBeforeTheDirectionIsDecided() {
+        var stretch = PointerStretch()
+        stretch.fingerLanded()
+        for _ in 0..<30 {
+            stretch.follow(nil)
+            stretch.step(1.0 / 120)
+        }
+        #expect(stretch.stretch == .zero && stretch.frame(for: base) == base)
+        // A tap that never decides ends at once, with nothing to spring back.
+        stretch.end(.lift)
+        #expect(!stretch.showsPicture)
+    }
+
+    @Test func sameMotionAt60And120Hz() {
+        for phase in ["spring back", "follow"] {
+            var at60 = held(pull(.horizontal, 0.15), for: 0.5, hz: 60)
+            var at120 = held(pull(.horizontal, 0.15), for: 0.5, hz: 120)
+            if phase == "spring back" {
+                at60.end(.lift)
+                at120.end(.lift)
+            } else {
+                at60.follow(pull(.horizontal, -0.1))
+                at120.follow(pull(.horizontal, -0.1))
+            }
+            for frame in 1...12 {                           // 0.2 s
+                at60.step(1.0 / 60)
+                at120.step(1.0 / 120)
+                at120.step(1.0 / 120)
+                #expect(abs(at60.stretch.dx - at120.stretch.dx) < 1e-9, "\(phase) frame \(frame)")
+                #expect(abs(at60.velocity.dx - at120.velocity.dx) < 1e-7, "\(phase) frame \(frame)")
+            }
+        }
+    }
+
+    @Test func reduceMotionOrTheMenuSwitchMeansNoStretch() {
+        var settings = PointerStretch.Settings()
+        settings.stretchOff = true
+        var stretch = held(pull(.horizontal, 0.3), settings: settings)
+        #expect(stretch.stretch == .zero && stretch.frame(for: base) == base)
+        #expect(stretch.showsPicture)                     // the still picture is still shown
+        stretch.end(.lift)
+        #expect(!stretch.showsPicture)                    // and goes at once on lift
+    }
+
+    @Test func everyWayOfEndingBringsTheRealPointerBack() {
+        for ending in PointerStretch.Ending.allCases {
+            var stretch = held(pull(.vertical, 0.1))
+            stretch.end(ending)
+            if ending == .lift {
+                // Springs back, then the real pointer.
+                #expect(stretch.phase == .springingBack)
+                for _ in 0..<120 { stretch.step(1.0 / 120) }
+            }
+            #expect(!stretch.showsPicture, "\(ending)")
+            #expect(stretch.stretch == .zero, "\(ending)")
+        }
+        // During the spring back too: moving the pointer, a click, sleep, quit or turning the
+        // app off ends it at once.
+        for ending in PointerStretch.Ending.allCases where ending != .lift {
+            var stretch = held(pull(.horizontal, 0.1))
+            stretch.end(.lift)
+            stretch.step(1.0 / 120)
+            stretch.end(ending)
+            #expect(!stretch.showsPicture, "\(ending) during the spring back")
+        }
+    }
+
+    @Test func theEngineReportsThePullOnlyOnceDecided() {
+        var engine = GestureEngine()
+        func frame(_ x: Double, _ y: Double, at time: Double) -> TouchFrame {
+            TouchFrame(deviceID: 1, touches: [TouchPoint(id: 1, x: x, y: y)], time: time)
+        }
+        func feed(_ f: TouchFrame) -> GestureEngine.Action {
+            engine.process(f, commandHeld: true, shiftHeld: true, controlOrOptionHeld: false,
+                           now: f.time, currentVolume: { nil }, currentBrightness: { nil },
+                           currentMedia: { .nothingPlaying })
+        }
+        _ = feed(frame(0.5, 0.5, at: 0))
+        #expect(engine.commandShiftPull(in: frame(0.51, 0.5, at: 0.01)) == nil)   // undecided
+        _ = feed(frame(0.56, 0.5, at: 0.02))
+        let sideways = engine.commandShiftPull(in: frame(0.58, 0.5, at: 0.03))
+        #expect(sideways?.axis == .horizontal && abs((sideways?.distance ?? 0) - 0.08) < 1e-9)
+
+        // A scroll: the finger moves down the pad.
+        engine = GestureEngine()
+        _ = feed(frame(0.5, 0.5, at: 0))
+        _ = feed(frame(0.5, 0.42, at: 0.05))
+        #expect(engine.isScrolling)
+        let downward = engine.commandShiftPull(in: frame(0.5, 0.4, at: 0.06))
+        #expect(downward?.axis == .vertical && (downward?.distance ?? 0) < 0)
+    }
+}

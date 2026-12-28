@@ -117,6 +117,29 @@ nonisolated enum GestureConstants {
     /// The scroll ends once the page is this close (pixels) to where it should stop.
     static let scrollSettleDistance: Double = 0.25
 
+    // MARK: Pointer stretch (Command + Shift gestures; tune these after trying it)
+
+    /// The longest stretch, as extra length: 0.6 makes the pointer 1.6 times as long.
+    static let pointerStretchMax: Double = 0.6
+    /// How quickly the stretch builds with finger travel (trackpad widths): after this much
+    /// travel it's at about 63% of the longest, after twice this about 86%, so it grows
+    /// quickly at first and then gets harder to pull.
+    static let pointerStretchPullDistance: Double = 0.06
+    /// How much thinner it gets as it gets longer: width × (1 + stretch)^-thinning, so at the
+    /// longest stretch it's about 11% thinner.
+    static let pointerStretchThinning: Double = 0.25
+    /// While the finger is down, the stretch follows it with a firm, non-bouncy spring of this
+    /// angular frequency (per second): about 25 ms behind.
+    static let pointerStretchFollowFrequency: Double = 40
+    /// After lifting, it springs back with this angular frequency (per second) and damping
+    /// ratio: back within about 0.35 s, with one small, soft overshoot (about 7%).
+    static let pointerSpringFrequency: Double = 22
+    static let pointerSpringDamping: Double = 0.65
+    /// The spring back counts as finished once the stretch and its speed are below these
+    /// (extra length, and extra length per second); it then snaps exactly to normal.
+    static let pointerSpringRestStretch: Double = 0.003
+    static let pointerSpringRestSpeed: Double = 0.05
+
     // MARK: Media scrub
 
     /// Start area for scrubbing media (Command, without Shift, Control or Option): the
@@ -212,6 +235,7 @@ final class AppSettings {
         static let showTouchData = "showTouchData"
         static let sensitivity = "sensitivity"
         static let scrollSpeed = "scrollSpeed"
+        static let pointerAnimation = "pointerAnimation"
     }
 
     var isEnabled: Bool {
@@ -232,8 +256,14 @@ final class AppSettings {
         didSet { UserDefaults.standard.set(scrollSpeed, forKey: Keys.scrollSpeed) }
     }
 
+    /// Stretch the pointer during Command + Shift gestures (menu switch, on by default).
+    var pointerAnimation: Bool {
+        didSet { UserDefaults.standard.set(pointerAnimation, forKey: Keys.pointerAnimation) }
+    }
+
     init() {
         let defaults = UserDefaults.standard
+        pointerAnimation = defaults.object(forKey: Keys.pointerAnimation) as? Bool ?? true
         isEnabled = defaults.object(forKey: Keys.enabled) as? Bool ?? true
         showTouchData = defaults.object(forKey: Keys.showTouchData) as? Bool ?? false
         let savedSensitivity = defaults.object(forKey: Keys.sensitivity) as? Double
